@@ -54,7 +54,7 @@ struct TerminalSmokeTests {
         defer { window.close() }
         controller.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
-        let terminal = try #require(window.contentView as? TerminalView)
+        let terminal = controller.terminal
         try #require(window.firstResponder === terminal)
         try #require(terminal.layer != nil)
 
@@ -95,8 +95,8 @@ struct TerminalSmokeTests {
 
         try enter("clear; echo smoosh-selection; echo ready > selection-ready", in: window)
         _ = try waitForFile("selection-ready", in: scratch)
-        let selectionStart = terminal.convert(NSPoint(x: 4, y: terminal.bounds.height - 8), to: nil)
-        let selectionEnd = terminal.convert(NSPoint(x: 120, y: terminal.bounds.height - 8), to: nil)
+        let selectionStart = terminal.convert(NSPoint(x: 12, y: terminal.bounds.height - 12), to: nil)
+        let selectionEnd = terminal.convert(NSPoint(x: 120, y: terminal.bounds.height - 12), to: nil)
         let gesture: [(NSEvent.EventType, NSPoint, (NSEvent) -> Void)] = [
             (.leftMouseDown, selectionStart, terminal.mouseDown(with:)),
             (.leftMouseDragged, selectionEnd, terminal.mouseDragged(with:)),
@@ -111,6 +111,67 @@ struct TerminalSmokeTests {
             deliver(event)
         }
         #expect(terminal.selectionRegion != nil)
+
+        try captureHandcraftedWindow(controller)
+        try checkWindowControls(window, terminal: terminal)
+    }
+
+    private func checkWindowControls(_ window: NSWindow, terminal: TerminalView) throws {
+        let chrome = try #require(window.contentView)
+        let frame = try #require(chrome.superview)
+        let close = try #require(window.standardWindowButton(.closeButton))
+        let minimize = try #require(window.standardWindowButton(.miniaturizeButton))
+        let zoom = try #require(window.standardWindowButton(.zoomButton))
+        for button in [close, minimize, zoom] {
+            #expect(button.accessibilityLabel()?.isEmpty == false)
+            let center = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: frame.superview)
+            let hit = frame.hitTest(center)
+            #expect(hit === button || hit?.isDescendant(of: button) == true)
+        }
+
+        let dragPoint = chrome.convert(NSPoint(x: chrome.bounds.midX, y: 34), to: chrome.superview)
+        #expect(window.isMovableByWindowBackground)
+        #expect(chrome.hitTest(dragPoint)?.mouseDownCanMoveWindow == true)
+        #expect(!terminal.mouseDownCanMoveWindow)
+        let moved = window.frame.origin.applying(CGAffineTransform(translationX: 20, y: -16))
+        window.setFrameOrigin(moved)
+        #expect(window.frame.origin == moved)
+
+        window.performZoom(nil)
+        #expect(window.isZoomed)
+        window.performZoom(nil)
+        #expect(!window.isZoomed)
+
+        minimize.performClick(nil)
+        #expect(window.isMiniaturized)
+        window.deminiaturize(nil)
+        #expect(!window.isMiniaturized)
+
+        close.performClick(nil)
+        #expect(!window.isVisible)
+    }
+
+    private func captureHandcraftedWindow(_ controller: TerminalWindow) throws {
+        guard let directory = ProcessInfo.processInfo.environment["SMOOSH_CAPTURE_DIRECTORY"] else { return }
+        let window = try #require(controller.window)
+        let content = try #require(window.contentView)
+        let frame = try #require(content.superview)
+        window.displayIfNeeded()
+        CATransaction.flush()
+
+        for scale in [1, 2] {
+            let bitmap = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: Int(frame.bounds.width) * scale,
+                pixelsHigh: Int(frame.bounds.height) * scale, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, colorSpaceName: .deviceRGB,
+                bytesPerRow: 0, bitsPerPixel: 0
+            ))
+            bitmap.size = frame.bounds.size
+            frame.cacheDisplay(in: frame.bounds, to: bitmap)
+            let png = try #require(bitmap.representation(using: .png, properties: [:]))
+            let file = URL(fileURLWithPath: directory).appending(path: "smoosh-window@\(scale)x.png")
+            try png.write(to: file)
+        }
     }
 
     private func quoted(_ value: String) -> String {

@@ -11,7 +11,16 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "Smoosh",
-            dependencies: [.product(name: "GhosttyTerminal", package: "libghostty-spm")]
+            dependencies: ["HandcraftedAssets", .product(name: "GhosttyTerminal", package: "libghostty-spm")]
+        ),
+        .target(
+            name: "HandcraftedAssets",
+            path: "design/handcrafted",
+            exclude: ["README.md", "PROVENANCE.md", "previews", "tools", "palette.json", "Assets.xcassets"],
+            sources: ["HandcraftedAssets.swift"],
+            resources: [
+                .copy("artwork"), .copy("fonts"),
+            ]
         ),
         .testTarget(
             name: "SmooshTests",

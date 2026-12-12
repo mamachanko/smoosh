@@ -39,6 +39,14 @@ final class SmooshApplication: NSObject, NSApplicationDelegate {
         let editItem = NSMenuItem()
         editItem.submenu = edit
         menu.addItem(editItem)
+
+        let window = NSMenu(title: "Window")
+        window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        let windowItem = NSMenuItem()
+        windowItem.submenu = window
+        menu.addItem(windowItem)
+        NSApplication.shared.windowsMenu = window
         return menu
     }
 }

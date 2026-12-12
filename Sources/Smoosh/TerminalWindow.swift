@@ -1,31 +1,49 @@
 import AppKit
 import GhosttyTerminal
+import HandcraftedAssets
 
 @MainActor
 final class TerminalWindow: NSWindowController, TerminalSurfaceCloseDelegate, TerminalSurfaceClipboardConfirmationDelegate {
+    let terminal: TerminalView
+
     init(options: TerminalSurfaceOptions = TerminalSurfaceOptions(
         workingDirectory: FileManager.default.homeDirectoryForCurrentUser.path
     )) {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
+        terminal = TerminalView(frame: .zero)
         super.init(window: window)
 
         window.title = "Smoosh"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.isMovableByWindowBackground = true
         window.minSize = NSSize(width: 300, height: 180)
         window.center()
 
-        let terminal = TerminalView(frame: NSRect(origin: .zero, size: window.contentLayoutRect.size))
         terminal.setAccessibilityLabel("Terminal")
         terminal.delegate = self
         terminal.configuration = options
         terminal.controller = TerminalController { configuration in
             configuration.withCustom("shell-integration", "none")
+            configuration.withBackground("#211F1D")
+            configuration.withForeground("#F3E9D2")
+            configuration.withCursorColor("#FF7043")
+            configuration.withWindowPaddingX(10)
+            configuration.withWindowPaddingY(8)
+            if let family = HandcraftedAssets.terminalFontFamily {
+                configuration.withFontFamily(family)
+            }
         }
-        window.contentView = terminal
+        window.contentView = HandcraftedFrame(
+            frame: NSRect(origin: .zero, size: window.frame.size),
+            terminal: terminal
+        )
         window.initialFirstResponder = terminal
         window.makeFirstResponder(terminal)
     }
