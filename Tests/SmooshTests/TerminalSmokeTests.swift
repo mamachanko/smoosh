@@ -138,6 +138,41 @@ struct TerminalSmokeTests {
             deliver(event)
         }
         #expect(terminal.selectionRegion != nil)
+        try verifyQuitShortcut(in: window, terminal: terminal)
+    }
+
+    private func verifyQuitShortcut(in window: NSWindow, terminal: TerminalView) throws {
+        let app = NSApplication.shared
+        let previousMenu = app.mainMenu
+        defer { app.mainMenu = previousMenu }
+
+        let menu = SmooshApplication().makeMenu()
+        let quit = try #require(menu.items.first?.submenu?.items.first)
+        #expect(quit.action == #selector(NSApplication.terminate(_:)))
+        let recorder = QuitRecorder()
+        quit.target = recorder
+        quit.action = #selector(QuitRecorder.recordQuit(_:))
+        app.mainMenu = menu
+
+        try #require(window.firstResponder === terminal)
+        let event = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: "q", charactersIgnoringModifiers: "q",
+            isARepeat: false, keyCode: 12
+        ))
+        let terminalHandledQuit = terminal.performKeyEquivalent(with: event)
+        try #require(!terminalHandledQuit, "The focused terminal must leave Command-Q for the app menu.")
+        app.sendEvent(event)
+        #expect(recorder.count == 1)
+    }
+
+    private final class QuitRecorder: NSObject {
+        private(set) var count = 0
+
+        @objc func recordQuit(_ sender: Any?) {
+            count += 1
+        }
     }
 
     private func quoted(_ value: String) -> String {
