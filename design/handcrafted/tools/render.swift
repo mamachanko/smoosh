@@ -41,6 +41,12 @@ func loadMonoFont() throws -> CGFont {
 }
 
 let mono = try loadMonoFont()
+let terminalRowHeight: CGFloat = 24
+let terminalCellWidth: CGFloat = 9.6
+
+func terminalBaseline(_ row: Int, startingAt firstBaseline: CGFloat) -> CGFloat {
+    firstBaseline + CGFloat(row) * terminalRowHeight
+}
 
 struct Canvas {
     let cg: CGContext
@@ -364,7 +370,7 @@ func editor(_ draw: Canvas) {
         [("~", "muted")]
     ]
     for (index, row) in code.enumerated() {
-        let baseline = 101 + CGFloat(index) * 24
+        let baseline = terminalBaseline(index, startingAt: 101)
         draw.text("\(index + 1)", 267, baseline, size: 16, color: "muted", terminal: true, align: .right)
         draw.label(row, x: 290, y: baseline, size: 16, terminal: true)
     }
@@ -376,23 +382,42 @@ func editor(_ draw: Canvas) {
 }
 
 func agent(_ draw: Canvas) {
-    draw.label([("● ", "persimmon"), ("✳ Codex", "vanilla")], x: 861, y: 102, size: 16, terminal: true)
-    draw.text("> Refine pane spacing", 861, 138, terminal: true)
-    draw.text("• Read PaneView.swift", 861, 180, terminal: true)
-    draw.text("• Edited PaneView.swift", 861, 204, terminal: true)
-    draw.text("+  .padding(12)", 861, 235, color: "pistachio", terminal: true)
-    draw.text("−  .padding(8)", 861, 259, color: "watermelon", terminal: true)
-    draw.status(.working, x: 867, y: 300, terminal: true)
+    let firstBaseline: CGFloat = 102
+    let rows: [[(String, String)]] = [
+        [("● ", "persimmon"), ("✳ Codex", "vanilla")],
+        [],
+        [("> Refine pane spacing", "vanilla")],
+        [],
+        [("• Read PaneView.swift", "vanilla")],
+        [("• Edited PaneView.swift", "vanilla")],
+        [("+  .padding(12)", "pistachio")],
+        [("−  .padding(8)", "watermelon")],
+        []
+    ]
+    for (index, row) in rows.enumerated() {
+        draw.label(row, x: 861, y: terminalBaseline(index, startingAt: firstBaseline), size: 16, terminal: true)
+    }
+    let workingBaseline = terminalBaseline(rows.count, startingAt: firstBaseline)
+    draw.status(.working, x: 867, y: workingBaseline - 5, terminal: true)
 }
 
 func shell(_ draw: Canvas) {
-    draw.label([("❯ ", "pistachio"), ("git status", "vanilla")], x: 861, y: 444, size: 16, terminal: true)
-    draw.text("On branch main", 861, 475, terminal: true)
-    draw.text("Changes not staged for commit:", 861, 500, terminal: true)
-    draw.text("  modified:  PaneView.swift", 861, 525, color: "watermelon", terminal: true)
-    draw.text("❯", 861, 567, color: "pistachio", terminal: true)
+    let textX: CGFloat = 861
+    let firstBaseline: CGFloat = 444
+    let rows: [[(String, String)]] = [
+        [("❯ ", "pistachio"), ("git status", "vanilla")],
+        [("On branch main", "vanilla")],
+        [("Changes not staged for commit:", "vanilla")],
+        [("  modified:  PaneView.swift", "watermelon")],
+        [],
+        [("❯", "pistachio")]
+    ]
+    for (index, row) in rows.enumerated() {
+        draw.label(row, x: textX, y: terminalBaseline(index, startingAt: firstBaseline), size: 16, terminal: true)
+    }
+    let promptBaseline = terminalBaseline(rows.count - 1, startingAt: firstBaseline)
     draw.cg.setFillColor(ink("persimmon"))
-    draw.cg.fill(rect(880, 553, 9.6, 18))
+    draw.cg.fill(rect(textX + 2 * terminalCellWidth, promptBaseline - 14, terminalCellWidth, 18))
 }
 
 func specimens(_ draw: Canvas) {
