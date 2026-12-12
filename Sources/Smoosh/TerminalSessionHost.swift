@@ -75,17 +75,41 @@ struct TerminalSessionHost {
         } catch CocoaError.fileReadNoSuchFile {
             saved = nil
         }
-        if let saved, let id = UUID(uuidString: String(decoding: saved, as: UTF8.self)),
-           let terminal = try attachment(for: TerminalSessionReference(id: id)) {
+        let record = saved.flatMap { try? JSONDecoder().decode(DefaultSession.self, from: $0) }
+        if let record, record.registered, let terminal = try attachment(for: record.reference) {
             return terminal
         }
 
-        let reference = TerminalSessionReference()
-        // Persist the proposed identity before starting the process. A GUI crash
-        // during startup can then recover it or allocate a different identity.
-        try Data(reference.id.uuidString.utf8).write(to: referenceFile, options: .atomic)
-        try start(reference, workingDirectory: workingDirectory, command: [Self.loginShell, "-l"], environment: [:])
-        return HostedTerminal(host: self, reference: reference, replacedMissingSession: saved != nil)
+        let pending = record.flatMap { $0.registered ? nil : $0 }
+        let reference = pending?.reference ?? TerminalSessionReference()
+        let replacedMissingSession = pending?.replacedMissingSession ?? (saved != nil)
+        if pending == nil {
+            try DefaultSession(reference: reference, registered: false, replacedMissingSession: replacedMissingSession)
+                .write(to: referenceFile)
+        }
+        // A crash can leave tmux finishing a pending launch after the file lock
+        // is released. Reconcile only an unpublished reference in that case.
+        let pendingAttachment = try pending.flatMap { try attachment(for: $0.reference) }
+        if pendingAttachment == nil {
+            do {
+                try start(reference, workingDirectory: workingDirectory, command: [Self.loginShell, "-l"], environment: [:])
+            } catch {
+                guard try attachment(for: reference) != nil else { throw error }
+            }
+        }
+        try DefaultSession(reference: reference, registered: true, replacedMissingSession: replacedMissingSession)
+            .write(to: referenceFile)
+        return HostedTerminal(host: self, reference: reference, replacedMissingSession: replacedMissingSession)
+    }
+
+    private struct DefaultSession: Codable {
+        let reference: TerminalSessionReference
+        let registered: Bool
+        let replacedMissingSession: Bool
+
+        func write(to url: URL) throws {
+            try JSONEncoder().encode(self).write(to: url, options: .atomic)
+        }
     }
 
     func create(
@@ -168,7 +192,6 @@ struct TerminalSessionHost {
         var environment = ProcessInfo.processInfo.environment
         environment.removeValue(forKey: "TMUX")
         environment.removeValue(forKey: "TMUX_PANE")
-        environment["LC_MESSAGES"] = "C"
         process.environment = environment
         let pipe = Pipe()
         process.standardOutput = pipe

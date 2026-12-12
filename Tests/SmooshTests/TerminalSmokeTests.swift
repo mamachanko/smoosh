@@ -19,13 +19,7 @@ struct TerminalSmokeTests {
             "Install Neovim and put nvim on PATH before running this smoke test."
         )
         try """
-        call setline(1, ["unsaved reattach buffer", "keep this cursor position"])
-        call cursor(2, 7)
-        autocmd VimEnter * call writefile([string(getpid()), string(&lines), string(&columns)], "editor-ready")
-        nnoremap <silent> X :call writefile([string(getpid()), string(line('.')), string(col('.')), string(&lines), string(&columns)] + getline(1, '$'), "editor-state")<CR>
-        """.write(to: scratch.appendingPathComponent("editor.vim"), atomically: true, encoding: .utf8)
-        try """
-        \(quoted(nvim)) -u NONE -i NONE -n -S editor.vim
+        \(quoted(nvim)) -u NONE -i NONE -n +'autocmd VimEnter * call writefile(["ready"], "editor-ready")'
         echo $? > editor-status
         """.write(to: scratch.appendingPathComponent("editor.zsh"), atomically: true, encoding: .utf8)
         try """
@@ -51,22 +45,16 @@ struct TerminalSmokeTests {
         app.setActivationPolicy(.regular)
         app.finishLaunching()
         let started = DispatchTime.now()
-        let host = try TerminalSessionHost.local(environment: [
-            "PATH": ProcessInfo.processInfo.environment["PATH"] ?? "",
-            "SMOOSH_SESSION_DIRECTORY": scratch.appendingPathComponent("host").path,
-        ])
-        let hosted = try host.create(
+        let controller = TerminalWindow(options: TerminalSurfaceOptions(
             workingDirectory: scratch.path,
-            command: ["/bin/zsh", "-f"],
-            environment: ["HISTFILE": "/dev/null", "ZDOTDIR": scratch.path]
-        )
-        defer { _ = try? host.end(hosted.reference) }
-        var controller = TerminalWindow(hostedTerminal: hosted)
-        var window = try #require(controller.window)
+            envVars: ["HISTFILE": "/dev/null", "ZDOTDIR": scratch.path],
+            command: "/bin/zsh -f"
+        ))
+        let window = try #require(controller.window)
         defer { window.close() }
         controller.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
-        var terminal = controller.terminal
+        let terminal = try #require(window.contentView as? TerminalView)
         try #require(window.firstResponder === terminal)
         try #require(terminal.layer != nil)
 
@@ -83,22 +71,7 @@ struct TerminalSmokeTests {
         print("Smoosh resized PTY grid: \(after)")
 
         try enter("source editor.zsh", in: window)
-        let initialEditor = try waitForFile("editor-ready", in: scratch).components(separatedBy: .newlines)
-        window.close()
-        let attachment = try host.attachment(for: hosted.reference)
-        let reattached = try #require(attachment)
-        controller = TerminalWindow(hostedTerminal: reattached)
-        window = try #require(controller.window)
-        terminal = controller.terminal
-        window.setContentSize(NSSize(width: 840, height: 480))
-        controller.showWindow(nil)
-        window.makeKeyAndOrderFront(nil)
-        try sendKey("X", keyCode: 7, modifiers: .shift, to: window)
-        let editor = try waitForFile("editor-state", in: scratch).components(separatedBy: .newlines)
-        #expect(editor.first == initialEditor.first)
-        #expect(Array(editor.dropFirst().prefix(2)) == ["2", "7"])
-        #expect(Array(editor.dropFirst(3).prefix(2)) != Array(initialEditor.dropFirst()))
-        #expect(Array(editor.suffix(2)) == ["unsaved reattach buffer", "keep this cursor position"])
+        #expect(try waitForFile("editor-ready", in: scratch) == "ready")
         try sendKey("\u{1b}", keyCode: 53, to: window)
         try enter(":q!", in: window)
         #expect(try waitForFile("editor-status", in: scratch) == "0")

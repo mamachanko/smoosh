@@ -15,7 +15,7 @@ open .build/Smoosh.app
 
 ## Smoke test
 
-Run these checks from a logged-in desktop session with `nvim` and `tmux` on `PATH`.
+Run these checks from a logged-in desktop session with `nvim` on `PATH`. The packaged reattach test also uses `tmux` on `PATH`.
 
 ```sh
 swift test -c release --arch arm64
@@ -24,9 +24,9 @@ swift test -c release --arch arm64
 ./scripts/measure-launch
 ```
 
-The SwiftPM test opens the same AppKit terminal window with a disposable Zsh profile. It sends `NSEvent` keystrokes to the window and a drag gesture to the terminal view. It checks the real PTY, changes window size and polls the shell for its new dimensions, reconnects to a real Neovim instance with an unsaved buffer and then verifies that input typed during 50,000 lines of output reaches the shell. The smoke checks that the renderer exposes a selected region without using the system clipboard. [Test source](Tests/SmooshTests/TerminalSmokeTests.swift)
+The SwiftPM test opens an AppKit terminal window with a direct PTY and a disposable Zsh profile. It sends `NSEvent` keystrokes to the window and a drag gesture to the terminal view. It checks the real PTY, changes window size and polls the shell for its new dimensions, quits a real Neovim instance, then verifies that input typed during 50,000 lines of output reaches the shell. The smoke checks that the renderer exposes a selected region without using the system clipboard. [Test source](Tests/SmooshTests/TerminalSmokeTests.swift)
 
-`test-reattach` launches the actual app bundle with a private test socket, disposable shell configuration and a Finder-style `PATH`. It sends `SIGKILL` only to the fixture GUI, checks the identity of the shell and counter and confirms the restarted GUI attaches to the surviving PTY. It checks the screen, cursor, buffer and dimensions after a second GUI loss with Neovim running. It also checks nested tmux on another private socket and recovers from host loss with a fresh identity and no command replay. [Crash test source](scripts/test-reattach)
+`test-reattach` launches the actual app bundle with a private test socket, disposable shell configuration and a Finder-style `PATH`. It sends `SIGKILL` only to the fixture GUI, checks the identity of the shell and counter and confirms the restarted GUI attaches to the surviving PTY. It checks the screen, cursor, buffer and dimensions after a second GUI loss with Neovim running. It also checks nested tmux on another private socket, recovers from host loss with a fresh identity and no command replay, and checks startup when the host is unavailable. [Crash test source](scripts/test-reattach)
 
 To verify clipboard behavior in the packaged app, run `printf 'smoosh-selection\n'`, drag across the printed text and press **⌘C**. Paste it at the prompt with **⌘V** and confirm the text matches. Clear the prompt with **Ctrl+C**. For resize and Neovim, run `stty size` before and after dragging the window edge, then run `nvim -u NONE -i NONE`, enter `:q`, and confirm the shell accepts another command.
 

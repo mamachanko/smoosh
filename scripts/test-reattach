@@ -209,6 +209,27 @@ def main():
         finally:
             test.terminate_gui()
             test.host("kill-server", check=False)
+        check_fallback(app, Path(temp))
+
+
+def check_fallback(app, scratch):
+    unavailable = scratch / "unavailable"
+    unavailable.mkdir(mode=0o755)
+    unavailable.chmod(0o755)
+    marker = scratch / "fallback-tty"
+    (scratch / ".zshrc").write_text(f'[[ -t 0 ]] && print -r -- "$TTY" > {shlex.quote(str(marker))}\n')
+    environment = dict(os.environ, SHELL="/bin/zsh", ZDOTDIR=str(scratch), HISTFILE="/dev/null",
+                       SMOOSH_SESSION_DIRECTORY=str(unavailable))
+    gui = subprocess.Popen([app], env=environment, stderr=subprocess.PIPE, text=True)
+    try:
+        tty = wait_for(lambda: marker.read_text() if marker.exists() else None, "fallback shell")
+        assert tty.startswith("/dev/ttys")
+        assert not (unavailable / "s").exists()
+    finally:
+        gui.terminate()
+        _, diagnostics = gui.communicate(timeout=5)
+    assert "terminal session directory must be private" in diagnostics
+    print("The app opens a direct shell when its persistent host is unavailable")
 
 
 if __name__ == "__main__":
