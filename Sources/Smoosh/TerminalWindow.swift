@@ -1,0 +1,60 @@
+import AppKit
+import GhosttyTerminal
+
+@MainActor
+final class TerminalWindow: NSWindowController, TerminalSurfaceCloseDelegate, TerminalSurfaceClipboardConfirmationDelegate {
+    init(options: TerminalSurfaceOptions = TerminalSurfaceOptions(
+        workingDirectory: FileManager.default.homeDirectoryForCurrentUser.path
+    )) {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        super.init(window: window)
+
+        window.title = "Smoosh"
+        window.minSize = NSSize(width: 300, height: 180)
+        window.center()
+
+        let terminal = TerminalView(frame: NSRect(origin: .zero, size: window.contentLayoutRect.size))
+        terminal.setAccessibilityLabel("Terminal")
+        terminal.delegate = self
+        terminal.configuration = options
+        terminal.controller = TerminalController { configuration in
+            configuration.withCustom("shell-integration", "none")
+        }
+        window.contentView = terminal
+        window.initialFirstResponder = terminal
+        window.makeFirstResponder(terminal)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("Smoosh windows are created in code")
+    }
+
+    func terminalDidClose(processAlive: Bool) {
+        if processAlive {
+            window?.performClose(nil)
+        } else {
+            window?.close()
+        }
+    }
+
+    func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardConfirmationRequest) {
+        guard request.kind == .paste, let window else {
+            request.respond(allow: false)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Paste into Terminal?"
+        alert.informativeText = "This paste contains text that can run commands in the current shell."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Paste")
+        alert.beginSheetModal(for: window) { response in
+            request.respond(allow: response == .alertSecondButtonReturn)
+        }
+    }
+}

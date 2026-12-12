@@ -1,0 +1,26 @@
+#!/bin/bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+if [[ "$(uname -m)" != arm64 ]]; then
+    echo 'Build Smoosh on Apple Silicon using a native arm64 shell.' >&2
+    exit 1
+fi
+
+configuration=${1:-release}
+swift build -c "$configuration" --arch arm64
+bin_dir=$(swift build -c "$configuration" --arch arm64 --show-bin-path)
+app="$PWD/.build/Smoosh.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+install -m 755 "$bin_dir/Smoosh" "$app/Contents/MacOS/Smoosh"
+install -m 644 support/Info.plist "$app/Contents/Info.plist"
+bundle="$bin_dir/GhosttyKit_GhosttyTerminal.bundle"
+ditto "$bundle" "$app/Contents/Resources/$(basename "$bundle")"
+
+licenses="$app/Contents/Resources/Licenses"
+ghostty_kit=".build/artifacts/libghostty-spm/libghostty/GhosttyKit.xcframework"
+ditto "$ghostty_kit/macos-arm64_x86_64/Headers/Licenses" "$licenses"
+install -m 644 LICENSE "$licenses/Smoosh.txt"
+install -m 644 .build/checkouts/DisplayLink/LICENSE "$licenses/DisplayLink.txt"
+codesign --force --sign - "$app"
+printf '%s\n' "$app"

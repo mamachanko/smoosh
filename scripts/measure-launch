@@ -1,0 +1,56 @@
+#!/usr/bin/python3
+"""Measure fresh Smoosh processes reaching a disposable Zsh's PTY."""
+
+import argparse
+import os
+from pathlib import Path
+import statistics
+import subprocess
+import tempfile
+import time
+
+
+def measure(executable):
+    with tempfile.TemporaryDirectory(prefix="smoosh-launch-") as temporary:
+        scratch = Path(temporary)
+        ready = scratch / "ready"
+        (scratch / ".zshrc").write_text(
+            '[[ -t 0 && -t 1 ]] && print -r -- "$TTY" > "$ZDOTDIR/ready"\n'
+        )
+        environment = dict(os.environ, SHELL="/bin/zsh", ZDOTDIR=str(scratch), HISTFILE="/dev/null")
+        with (scratch / "startup.log").open("w+") as log:
+            started = time.monotonic()
+            app = subprocess.Popen([executable], env=environment, stdout=log, stderr=log)
+            try:
+                while not ready.is_file() and app.poll() is None and time.monotonic() - started < 10:
+                    time.sleep(0.001)
+                if not ready.is_file():
+                    log.seek(0)
+                    raise RuntimeError(f"Smoosh did not start a PTY within 10 seconds.\n{log.read()}")
+                return (time.monotonic() - started) * 1000
+            finally:
+                if app.poll() is None:
+                    app.terminate()
+                    try:
+                        app.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        app.kill()
+                        app.wait()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--samples", type=int, default=5)
+    args = parser.parse_args()
+    if args.samples < 1:
+        parser.error("--samples must be positive")
+    executable = Path(__file__).resolve().parents[1] / ".build/Smoosh.app/Contents/MacOS/Smoosh"
+    if not executable.is_file():
+        parser.error("Run scripts/build-app before measuring launch.")
+    times = [measure(executable) for _ in range(args.samples)]
+    print("Fresh process to PTY (ms): " + ", ".join(f"{sample:.1f}" for sample in times))
+    print(f"Median: {statistics.median(times):.1f} ms")
+
+
+if __name__ == "__main__":
+    main()
