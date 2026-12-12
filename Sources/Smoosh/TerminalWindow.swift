@@ -22,7 +22,6 @@ final class TerminalWindow: NSWindowController, TerminalSurfaceCloseDelegate, Te
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.appearance = NSAppearance(named: .darkAqua)
-        window.isMovableByWindowBackground = true
         window.minSize = NSSize(width: 300, height: 180)
         window.center()
 
@@ -31,6 +30,8 @@ final class TerminalWindow: NSWindowController, TerminalSurfaceCloseDelegate, Te
         terminal.configuration = options
         terminal.controller = TerminalController { configuration in
             configuration.withCustom("shell-integration", "none")
+            // Give the native Quit menu item the shortcut when the terminal has focus.
+            configuration.withCustom("keybind", "super+q=unbind")
             configuration.withBackground("#211F1D")
             configuration.withForeground("#F3E9D2")
             configuration.withCursorColor("#FF7043")

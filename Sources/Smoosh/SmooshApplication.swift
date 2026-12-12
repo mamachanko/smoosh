@@ -6,7 +6,9 @@ final class SmooshApplication: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let application = NSApplication.shared
-        application.mainMenu = makeMenu()
+        let menu = makeMenu()
+        application.mainMenu = menu
+        application.windowsMenu = menu.item(withTitle: "Window")?.submenu
 
         let terminal = TerminalWindow()
         self.terminal = terminal
@@ -18,7 +20,7 @@ final class SmooshApplication: NSObject, NSApplicationDelegate {
         true
     }
 
-    private func makeMenu() -> NSMenu {
+    func makeMenu() -> NSMenu {
         let menu = NSMenu()
         let application = NSMenu(title: "Smoosh")
         application.addItem(withTitle: "Quit Smoosh", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -43,10 +45,9 @@ final class SmooshApplication: NSObject, NSApplicationDelegate {
         let window = NSMenu(title: "Window")
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
-        let windowItem = NSMenuItem()
+        let windowItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
         windowItem.submenu = window
         menu.addItem(windowItem)
-        NSApplication.shared.windowsMenu = window
         return menu
     }
 }
