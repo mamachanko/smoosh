@@ -51,7 +51,7 @@ struct TerminalSmokeTests {
             command: "/bin/zsh -f"
         ))
         let window = try #require(controller.window)
-        defer { if window.isVisible { window.close() } }
+        defer { window.orderOut(nil) }
         controller.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
         let terminal = controller.terminal
