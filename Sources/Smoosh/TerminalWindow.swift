@@ -3,22 +3,45 @@ import GhosttyTerminal
 
 @MainActor
 final class TerminalWindow: NSWindowController, TerminalSurfaceCloseDelegate, TerminalSurfaceClipboardConfirmationDelegate {
-    init(options: TerminalSurfaceOptions = TerminalSurfaceOptions(
-        workingDirectory: FileManager.default.homeDirectoryForCurrentUser.path
-    )) {
+    let terminal: TerminalView
+    private(set) var hostedTerminal: HostedTerminal?
+
+    convenience init() {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let hosted: HostedTerminal
+        do {
+            hosted = try TerminalSessionHost.local().openDefault(workingDirectory: home)
+        } catch {
+            self.init(options: TerminalSurfaceOptions(workingDirectory: home))
+            window?.subtitle = "Session persistence unavailable"
+            NSLog("Smoosh: %@", error.localizedDescription)
+            return
+        }
+        self.init(hostedTerminal: hosted)
+    }
+
+    convenience init(hostedTerminal: HostedTerminal) {
+        self.init(options: hostedTerminal.options)
+        self.hostedTerminal = hostedTerminal
+        if hostedTerminal.replacedMissingSession {
+            window?.subtitle = "Previous session ended · New shell"
+        }
+    }
+
+    init(options: TerminalSurfaceOptions) {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
+        terminal = TerminalView(frame: NSRect(origin: .zero, size: window.contentLayoutRect.size))
         super.init(window: window)
 
         window.title = "Smoosh"
         window.minSize = NSSize(width: 300, height: 180)
         window.center()
 
-        let terminal = TerminalView(frame: NSRect(origin: .zero, size: window.contentLayoutRect.size))
         terminal.setAccessibilityLabel("Terminal")
         terminal.delegate = self
         terminal.configuration = options

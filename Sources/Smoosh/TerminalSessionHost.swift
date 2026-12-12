@@ -1,0 +1,212 @@
+import Darwin
+import Foundation
+import GhosttyTerminal
+
+struct TerminalSessionReference: Codable, Equatable, Sendable {
+    let id: UUID
+
+    init(id: UUID = UUID()) {
+        self.id = id
+    }
+
+    fileprivate var name: String { "smoosh-\(id.uuidString.lowercased())" }
+    fileprivate var target: String { "=\(name)" }
+}
+
+struct HostedTerminal {
+    let host: TerminalSessionHost
+    let reference: TerminalSessionReference
+    var replacedMissingSession = false
+
+    var options: TerminalSurfaceOptions { host.surfaceOptions(for: reference) }
+}
+
+struct TerminalSessionHost {
+    private let executable: String
+    private let directory: URL
+
+    private var socket: String { directory.appendingPathComponent("s").path }
+
+    static func local(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> Self {
+        let paths = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
+            + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
+        guard let executable = paths.filter({ $0.hasPrefix("/") }).map({ "\($0)/tmux" })
+            .first(where: FileManager.default.isExecutableFile(atPath:)) else {
+            throw HostError.tmuxRequired
+        }
+
+        let directory = if let path = environment["SMOOSH_SESSION_DIRECTORY"], path.hasPrefix("/") {
+            URL(fileURLWithPath: path, isDirectory: true)
+        } else {
+            FileManager.default.temporaryDirectory.appendingPathComponent("smoosh", isDirectory: true)
+        }
+        return try Self(executable: executable, directory: directory)
+    }
+
+    init(executable: String, directory: URL) throws {
+        self.executable = executable
+        self.directory = directory
+
+        guard socket.utf8.count < MemoryLayout.size(ofValue: sockaddr_un().sun_path) else {
+            throw HostError.socketPathTooLong
+        }
+        if mkdir(directory.path, 0o700) != 0 && errno != EEXIST {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        var metadata = stat()
+        guard lstat(directory.path, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFDIR,
+              metadata.st_uid == geteuid(), metadata.st_mode & 0o077 == 0 else {
+            throw HostError.directoryNotPrivate
+        }
+    }
+
+    func openDefault(workingDirectory: String) throws -> HostedTerminal {
+        let lock = open(directory.appendingPathComponent("lock").path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard lock >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(lock) }
+        while flock(lock, LOCK_EX) != 0 {
+            guard errno == EINTR else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+
+        let referenceFile = directory.appendingPathComponent("default-session")
+        let saved: Data?
+        do {
+            saved = try Data(contentsOf: referenceFile)
+        } catch CocoaError.fileReadNoSuchFile {
+            saved = nil
+        }
+        if let saved, let id = UUID(uuidString: String(decoding: saved, as: UTF8.self)),
+           let terminal = try attachment(for: TerminalSessionReference(id: id)) {
+            return terminal
+        }
+
+        let reference = TerminalSessionReference()
+        // Persist the proposed identity before starting the process. A GUI crash
+        // during startup can then recover it or allocate a different identity.
+        try Data(reference.id.uuidString.utf8).write(to: referenceFile, options: .atomic)
+        try start(reference, workingDirectory: workingDirectory, command: [Self.loginShell, "-l"], environment: [:])
+        return HostedTerminal(host: self, reference: reference, replacedMissingSession: saved != nil)
+    }
+
+    func create(
+        workingDirectory: String,
+        command: [String],
+        environment: [String: String] = [:]
+    ) throws -> HostedTerminal {
+        let reference = TerminalSessionReference()
+        try start(reference, workingDirectory: workingDirectory, command: command, environment: environment)
+        return HostedTerminal(host: self, reference: reference)
+    }
+
+    func attachment(for reference: TerminalSessionReference) throws -> HostedTerminal? {
+        let result = try run(["has-session", "-t", reference.target])
+        if result.status == 0 { return HostedTerminal(host: self, reference: reference) }
+        if result.sessionMissing { return nil }
+        throw HostError.tmuxFailed(result.output)
+    }
+
+    @discardableResult
+    func end(_ reference: TerminalSessionReference) throws -> Bool {
+        let result = try run(["kill-session", "-t", reference.target])
+        if result.status == 0 { return true }
+        if result.sessionMissing { return false }
+        throw HostError.tmuxFailed(result.output)
+    }
+
+    fileprivate func surfaceOptions(for reference: TerminalSessionReference) -> TerminalSurfaceOptions {
+        let arguments = ["/usr/bin/env", "-u", "TMUX", "-u", "TMUX_PANE", executable,
+                         "-S", socket, "-f", "/dev/null", "-T", "RGB,extkeys", "attach-session", "-t", reference.target]
+        return TerminalSurfaceOptions(
+            command: arguments.map(Self.shellQuoted).joined(separator: " "),
+            waitAfterCommand: false
+        )
+    }
+
+    private func start(
+        _ reference: TerminalSessionReference,
+        workingDirectory: String,
+        command: [String],
+        environment: [String: String]
+    ) throws {
+        let variables = environment.sorted(by: { $0.key < $1.key }).flatMap { ["-e", "\($0.key)=\($0.value)"] }
+        // tmux expands formats in -c. Doubling each # preserves literal path names.
+        let escapedDirectory = workingDirectory.replacingOccurrences(of: "#", with: "##")
+        let result = try run([
+            "set-option", "-g", "status", "off", ";",
+            "set-option", "-g", "prefix", "None", ";",
+            "set-option", "-g", "prefix2", "None", ";",
+            "set-option", "-g", "default-terminal", "tmux-256color", ";",
+            "set-option", "-g", "history-limit", "10000", ";",
+            "set-option", "-g", "window-size", "latest", ";",
+            "set-option", "-g", "focus-events", "on", ";",
+            "set-option", "-s", "escape-time", "0", ";",
+            "set-option", "-s", "extended-keys", "on", ";",
+            "set-option", "-s", "terminal-overrides", "xterm-ghostty:smcup@:rmcup@", ";",
+            "set-option", "-s", "set-clipboard", "off", ";",
+            "new-session", "-d", "-s", reference.name, "-c", escapedDirectory,
+        ] + variables + ["--", "/usr/bin/env", "-u", "TMUX", "-u", "TMUX_PANE"] + command)
+        guard result.status == 0 else { throw HostError.tmuxFailed(result.output) }
+    }
+
+    private struct Result {
+        let status: Int32
+        let output: String
+
+        var sessionMissing: Bool {
+            // tmux uses exit status 1 for both a missing target and connection errors.
+            status == 1 && (output.hasPrefix("can't find session:")
+                || output.hasPrefix("no server running on ")
+                || output.hasSuffix("(No such file or directory)")
+                || output.hasSuffix("(Connection refused)"))
+        }
+    }
+
+    private func run(_ arguments: [String]) throws -> Result {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = ["-S", socket, "-f", "/dev/null"] + arguments
+        var environment = ProcessInfo.processInfo.environment
+        environment.removeValue(forKey: "TMUX")
+        environment.removeValue(forKey: "TMUX_PANE")
+        environment["LC_MESSAGES"] = "C"
+        process.environment = environment
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return Result(status: process.terminationStatus,
+                      output: String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private static var loginShell: String {
+        let configured = ProcessInfo.processInfo.environment["SHELL"]
+            ?? getpwuid(getuid()).map { String(cString: $0.pointee.pw_shell) }
+        if let configured, configured.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: configured) {
+            return configured
+        }
+        return "/bin/zsh"
+    }
+
+    private static func shellQuoted(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    enum HostError: LocalizedError {
+        case tmuxRequired
+        case socketPathTooLong
+        case directoryNotPrivate
+        case tmuxFailed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .tmuxRequired: "Install tmux to keep terminal sessions alive when Smoosh closes."
+            case .socketPathTooLong: "The terminal session socket path is too long."
+            case .directoryNotPrivate: "The terminal session directory must be private to your user account."
+            case let .tmuxFailed(message): "The terminal session host failed. \(message)"
+            }
+        }
+    }
+}
