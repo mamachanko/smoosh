@@ -14,8 +14,15 @@ app="$PWD/.build/Smoosh.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$bin_dir/Smoosh" "$app/Contents/MacOS/Smoosh"
 install -m 644 support/Info.plist "$app/Contents/Info.plist"
-bundle="$bin_dir/GhosttyKit_GhosttyTerminal.bundle"
-ditto "$bundle" "$app/Contents/Resources/$(basename "$bundle")"
+for bundle in GhosttyKit_GhosttyTerminal.bundle Smoosh_HandcraftedAssets.bundle; do
+    ditto "$bin_dir/$bundle" "$app/Contents/Resources/$bundle"
+done
+
+icon_build=$(mktemp -d)
+trap 'rm -rf "$icon_build"' EXIT
+mkdir "$icon_build/Smoosh.iconset"
+cp design/handcrafted/Assets.xcassets/AppIcon.appiconset/*.png "$icon_build/Smoosh.iconset/"
+iconutil -c icns "$icon_build/Smoosh.iconset" -o "$app/Contents/Resources/Smoosh.icns"
 
 licenses="$app/Contents/Resources/Licenses"
 ghostty_kit=".build/artifacts/libghostty-spm/libghostty/GhosttyKit.xcframework"

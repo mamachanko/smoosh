@@ -1,5 +1,6 @@
 import AppKit
 import GhosttyTerminal
+import HandcraftedAssets
 
 @MainActor
 final class TerminalWindow: NSWindowController, TerminalSurfaceCloseDelegate, TerminalSurfaceClipboardConfirmationDelegate {
@@ -31,26 +32,46 @@ final class TerminalWindow: NSWindowController, TerminalSurfaceCloseDelegate, Te
     init(options: TerminalSurfaceOptions) {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        terminal = TerminalView(frame: NSRect(origin: .zero, size: window.contentLayoutRect.size))
+        terminal = TerminalView(frame: .zero)
         super.init(window: window)
 
         window.title = "Smoosh"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.standardWindowButton(.closeButton)?.setAccessibilityLabel("Close")
+        window.standardWindowButton(.miniaturizeButton)?.setAccessibilityLabel("Minimize")
+        window.standardWindowButton(.zoomButton)?.setAccessibilityLabel("Zoom or Full Screen")
         window.minSize = NSSize(width: 300, height: 180)
         window.center()
 
         terminal.setAccessibilityLabel("Terminal")
         terminal.delegate = self
         terminal.configuration = options
-        terminal.controller = TerminalController { configuration in
+        let colors = TerminalConfiguration.afterglow
+            .background("#211F1D")
+            .foreground("#F3E9D2")
+            .cursorColor("#FF7043")
+            .selectionBackground("#FF7043")
+            .selectionForeground("#211F1D")
+        terminal.controller = TerminalController(theme: TerminalTheme(light: colors, dark: colors)) { configuration in
             configuration.withCustom("shell-integration", "none")
             // Give the native Quit menu item the shortcut when the terminal has focus.
             configuration.withCustom("keybind", "super+q=unbind")
+            configuration.withWindowPaddingX(10)
+            configuration.withWindowPaddingY(8)
+            if let family = HandcraftedAssets.terminalFontFamily {
+                configuration.withFontFamily(family)
+            }
         }
-        window.contentView = terminal
+        window.contentView = HandcraftedFrame(
+            frame: NSRect(origin: .zero, size: window.frame.size),
+            terminal: terminal
+        )
         window.initialFirstResponder = terminal
         window.makeFirstResponder(terminal)
     }

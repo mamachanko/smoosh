@@ -51,12 +51,14 @@ struct TerminalSmokeTests {
             command: "/bin/zsh -f"
         ))
         let window = try #require(controller.window)
-        defer { window.close() }
+        defer { window.orderOut(nil) }
         controller.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
-        let terminal = try #require(window.contentView as? TerminalView)
+        let terminal = controller.terminal
         try #require(window.firstResponder === terminal)
         try #require(terminal.layer != nil)
+        #expect(terminal.controller?.lastConfigurationIssue == nil)
+        #expect(terminal.controller?.backgroundColor == TerminalColor(red: 0x21, green: 0x1F, blue: 0x1D))
 
         try enter("stty size > before; tty > tty", in: window)
         let before = try waitForFile("before", in: scratch)
@@ -95,8 +97,8 @@ struct TerminalSmokeTests {
 
         try enter("clear; echo smoosh-selection; echo ready > selection-ready", in: window)
         _ = try waitForFile("selection-ready", in: scratch)
-        let selectionStart = terminal.convert(NSPoint(x: 4, y: terminal.bounds.height - 8), to: nil)
-        let selectionEnd = terminal.convert(NSPoint(x: 120, y: terminal.bounds.height - 8), to: nil)
+        let selectionStart = terminal.convert(NSPoint(x: 12, y: terminal.bounds.height - 12), to: nil)
+        let selectionEnd = terminal.convert(NSPoint(x: 120, y: terminal.bounds.height - 12), to: nil)
         let gesture: [(NSEvent.EventType, NSPoint, (NSEvent) -> Void)] = [
             (.leftMouseDown, selectionStart, terminal.mouseDown(with:)),
             (.leftMouseDragged, selectionEnd, terminal.mouseDragged(with:)),
@@ -111,7 +113,99 @@ struct TerminalSmokeTests {
             deliver(event)
         }
         #expect(terminal.selectionRegion != nil)
+
         try verifyQuitShortcut(in: window, terminal: terminal)
+        try checkIdleFrame(in: window)
+        try captureHandcraftedWindow(controller)
+        try checkWindowControls(window)
+    }
+
+    private func checkIdleFrame(in window: NSWindow) throws {
+        let chrome = try #require(window.contentView)
+        let layer = try #require(chrome.layer)
+        window.displayIfNeeded()
+        CATransaction.flush()
+        let contents = try #require(layer.contents as AnyObject?)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.35))
+        #expect(layer.contents as AnyObject? === contents)
+        #expect(layer.animationKeys()?.isEmpty != false)
+    }
+
+    private func checkWindowControls(_ window: NSWindow) throws {
+        let chrome = try #require(window.contentView)
+        let frame = try #require(chrome.superview)
+        let close = try #require(window.standardWindowButton(.closeButton))
+        let minimize = try #require(window.standardWindowButton(.miniaturizeButton))
+        let zoom = try #require(window.standardWindowButton(.zoomButton))
+        for button in [close, minimize, zoom] {
+            #expect(button.accessibilityLabel()?.isEmpty == false)
+            let center = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: frame.superview)
+            let hit = frame.hitTest(center)
+            #expect(hit === button || hit?.isDescendant(of: button) == true)
+        }
+
+        let dragPoint = chrome.convert(NSPoint(x: chrome.bounds.midX, y: 34), to: chrome.superview)
+        #expect(chrome.hitTest(dragPoint)?.mouseDownCanMoveWindow == true)
+        #expect(!window.isMovableByWindowBackground)
+        let moved = window.frame.origin.applying(CGAffineTransform(translationX: 20, y: -16))
+        window.setFrameOrigin(moved)
+        #expect(window.frame.origin == moved)
+
+        window.performZoom(nil)
+        #expect(window.isZoomed)
+        window.performZoom(nil)
+        #expect(!window.isZoomed)
+
+        minimize.performClick(nil)
+        #expect(waitForMiniaturization(true, of: window))
+        window.deminiaturize(nil)
+        #expect(waitForMiniaturization(false, of: window))
+        let previousDelegate = window.delegate
+        let closeRequest = CloseRequest()
+        window.delegate = closeRequest
+        defer { window.delegate = previousDelegate }
+        close.performClick(nil)
+        #expect(closeRequest.received)
+    }
+
+    private final class CloseRequest: NSObject, NSWindowDelegate {
+        private(set) var received = false
+
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            received = true
+            return false
+        }
+    }
+
+    private func waitForMiniaturization(_ expected: Bool, of window: NSWindow) -> Bool {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while window.isMiniaturized != expected && ContinuousClock.now < deadline {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        return window.isMiniaturized == expected
+    }
+
+    private func captureHandcraftedWindow(_ controller: TerminalWindow) throws {
+        guard let directory = ProcessInfo.processInfo.environment["SMOOSH_CAPTURE_DIRECTORY"] else { return }
+        let window = try #require(controller.window)
+        let content = try #require(window.contentView)
+        let frame = try #require(content.superview)
+        window.displayIfNeeded()
+        CATransaction.flush()
+
+        for scale in [1, 2] {
+            let bitmap = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: Int(frame.bounds.width) * scale,
+                pixelsHigh: Int(frame.bounds.height) * scale, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                bytesPerRow: 0, bitsPerPixel: 0
+            ))
+            bitmap.size = frame.bounds.size
+            frame.cacheDisplay(in: frame.bounds, to: bitmap)
+            let png = try #require(bitmap.representation(using: .png, properties: [:]))
+            let file = URL(fileURLWithPath: directory).appending(path: "smoosh-window@\(scale)x.png")
+            try png.write(to: file)
+        }
     }
 
     private func verifyQuitShortcut(in window: NSWindow, terminal: TerminalView) throws {

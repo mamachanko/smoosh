@@ -6,6 +6,8 @@
     <string>Smoosh</string>
     <key>CFBundleIdentifier</key>
     <string>io.github.mamachanko.smoosh</string>
+    <key>CFBundleIconFile</key>
+    <string>Smoosh.icns</string>
     <key>CFBundleName</key>
     <string>Smoosh</string>
     <key>CFBundlePackageType</key>
