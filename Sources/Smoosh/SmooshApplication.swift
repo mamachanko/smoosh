@@ -18,7 +18,7 @@ final class SmooshApplication: NSObject, NSApplicationDelegate {
         true
     }
 
-    private func makeMenu() -> NSMenu {
+    func makeMenu() -> NSMenu {
         let menu = NSMenu()
         let application = NSMenu(title: "Smoosh")
         application.addItem(withTitle: "Quit Smoosh", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
