@@ -24,6 +24,8 @@ final class TerminalWindow: NSWindowController, TerminalSurfaceCloseDelegate, Te
         terminal.configuration = options
         terminal.controller = TerminalController { configuration in
             configuration.withCustom("shell-integration", "none")
+            // Give the native Quit menu item the shortcut when the terminal has focus.
+            configuration.withCustom("keybind", "super+q=unbind")
         }
         window.contentView = terminal
         window.initialFirstResponder = terminal
