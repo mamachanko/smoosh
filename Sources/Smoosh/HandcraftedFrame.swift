@@ -50,6 +50,8 @@ final class HandcraftedFrame: NSView {
         context.saveGState()
         defer { context.restoreGState() }
         context.clip(to: dirtyRect)
+        context.setFillColor(Self.screen.cgColor)
+        context.fill(bounds)
 
         let recess = well.frame.insetBy(dx: -3, dy: -3)
         let furniture = CGMutablePath()

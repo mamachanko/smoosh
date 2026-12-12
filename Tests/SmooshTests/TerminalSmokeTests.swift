@@ -51,12 +51,14 @@ struct TerminalSmokeTests {
             command: "/bin/zsh -f"
         ))
         let window = try #require(controller.window)
-        defer { window.close() }
+        defer { if window.isVisible { window.close() } }
         controller.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
         let terminal = controller.terminal
         try #require(window.firstResponder === terminal)
         try #require(terminal.layer != nil)
+        #expect(terminal.controller?.lastConfigurationIssue == nil)
+        #expect(terminal.controller?.backgroundColor == TerminalColor(red: 0x21, green: 0x1F, blue: 0x1D))
 
         try enter("stty size > before; tty > tty", in: window)
         let before = try waitForFile("before", in: scratch)
@@ -113,8 +115,20 @@ struct TerminalSmokeTests {
         #expect(terminal.selectionRegion != nil)
 
         try verifyQuitShortcut(in: window, terminal: terminal)
+        try checkIdleFrame(in: window)
         try captureHandcraftedWindow(controller)
         try checkWindowControls(window)
+    }
+
+    private func checkIdleFrame(in window: NSWindow) throws {
+        let chrome = try #require(window.contentView)
+        let layer = try #require(chrome.layer)
+        window.displayIfNeeded()
+        CATransaction.flush()
+        let contents = try #require(layer.contents as AnyObject?)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.35))
+        #expect(layer.contents as AnyObject? === contents)
+        #expect(layer.animationKeys()?.isEmpty != false)
     }
 
     private func checkWindowControls(_ window: NSWindow) throws {
@@ -143,12 +157,32 @@ struct TerminalSmokeTests {
         #expect(!window.isZoomed)
 
         minimize.performClick(nil)
-        #expect(window.isMiniaturized)
+        #expect(waitForMiniaturization(true, of: window))
         window.deminiaturize(nil)
-        #expect(!window.isMiniaturized)
-
+        #expect(waitForMiniaturization(false, of: window))
+        let previousDelegate = window.delegate
+        let closeRequest = CloseRequest()
+        window.delegate = closeRequest
+        defer { window.delegate = previousDelegate }
         close.performClick(nil)
-        #expect(!window.isVisible)
+        #expect(closeRequest.received)
+    }
+
+    private final class CloseRequest: NSObject, NSWindowDelegate {
+        private(set) var received = false
+
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            received = true
+            return false
+        }
+    }
+
+    private func waitForMiniaturization(_ expected: Bool, of window: NSWindow) -> Bool {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while window.isMiniaturized != expected && ContinuousClock.now < deadline {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        return window.isMiniaturized == expected
     }
 
     private func captureHandcraftedWindow(_ controller: TerminalWindow) throws {
@@ -163,7 +197,7 @@ struct TerminalSmokeTests {
             let bitmap = try #require(NSBitmapImageRep(
                 bitmapDataPlanes: nil, pixelsWide: Int(frame.bounds.width) * scale,
                 pixelsHigh: Int(frame.bounds.height) * scale, bitsPerSample: 8,
-                samplesPerPixel: 4, hasAlpha: true, colorSpaceName: .deviceRGB,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
                 bytesPerRow: 0, bitsPerPixel: 0
             ))
             bitmap.size = frame.bounds.size
