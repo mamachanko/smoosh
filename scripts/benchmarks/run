@@ -1,0 +1,301 @@
+#!/usr/bin/python3
+"""Measure fresh Smoosh and Ghostty release processes in a logged-in desktop."""
+
+import argparse
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import re
+import select
+import shutil
+import statistics
+import subprocess
+import tempfile
+import time
+
+
+HERE = Path(__file__).resolve().parent
+FIXTURE_BYTES = 20 * 1024 * 1024
+KEY_COUNT = 20
+
+
+def command(*args, timeout=15):
+    return subprocess.check_output(args, text=True, timeout=timeout).strip()
+
+
+def clock():
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+
+
+def wait_for(action, description, seconds=8):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        result = action()
+        if result:
+            return result
+        time.sleep(0.01)
+    raise RuntimeError(f"Timed out waiting for {description}.")
+
+
+def read_message(fd, timeout):
+    if not select.select([fd], [], [], timeout)[0]:
+        return []
+    return os.read(fd, 512).decode().split()
+
+
+def report(fd, expected, timeout):
+    message = read_message(fd, timeout)
+    if not message:
+        raise RuntimeError(f"Timed out waiting for PTY {expected} confirmation.")
+    if message[:1] != [expected]:
+        raise RuntimeError(f"Expected PTY {expected} confirmation, received {message!r}.")
+    return tuple(map(int, message[1:]))
+
+
+def bounds(tools, pid):
+    result = subprocess.run([tools / "events", "window", str(pid)], text=True, capture_output=True, timeout=2)
+    return tuple(map(int, result.stdout.split())) if result.returncode == 0 else None
+
+
+def stop(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=2)
+
+
+def scroll(tools, profile, pid, window_id, control, result):
+    output = profile / "frames.log"
+    with output.open("w") as log:
+        capture = subprocess.Popen([tools / "frames", str(pid), str(window_id)], stdout=log, stderr=log)
+        try:
+            def capture_status():
+                lines = output.read_text().splitlines()
+                return next((line for line in lines if line == "ready" or line.startswith("unavailable")), None) or (
+                    f"unavailable capture process exited with status {capture.returncode}" if capture.poll() is not None else None
+                )
+
+            status = wait_for(capture_status, "window capture availability", seconds=8)
+            if status == "ready":
+                time.sleep(0.25)
+            os.write(control, b"s")
+            first, last, lines = report(result, "scroll", timeout=6)
+            if lines != 240:
+                raise RuntimeError(f"Expected 240 lines of sustained output, received {lines}.")
+            if status != "ready":
+                return {"unavailable": status}
+        finally:
+            stop(capture)
+    arrivals = [int(value) for value in re.findall(r"^frame (\d+)$", output.read_text(), re.MULTILINE)]
+    scroll_frames = [value for value in arrivals if first <= value <= last]
+    return {
+        "written_lines": lines,
+        "changed_frames_per_second": len(scroll_frames) * 1e9 / (last - first),
+        "changed_frame_intervals_ms": [(right - left) / 1e6 for left, right in zip(scroll_frames, scroll_frames[1:])],
+    }
+
+
+def host_processes(socket, tmux, require_client=False):
+    if not socket.exists():
+        return []
+    if not tmux:
+        raise RuntimeError("Private host socket exists, but tmux could not be located.")
+    result = subprocess.run(
+        [tmux, "-S", socket, "display-message", "-p", "#{pid}"], capture_output=True, text=True, timeout=2
+    )
+    if result.returncode == 1 and result.stderr.startswith("no server running on "):
+        return []
+    result.check_returncode()
+    clients = command(tmux, "-S", socket, "list-clients", "-F", "#{client_pid}", timeout=2)
+    if require_client and not clients:
+        return []
+    return [int(result.stdout), *map(int, clients.splitlines())]
+
+
+def key_samples(tools, label, pid, descriptors):
+    control, result, app_keys, app_times = descriptors
+    if label == "Ghostty" and subprocess.run([tools / "events", "key-access"], timeout=2).returncode != 0:
+        return {"mode": "unavailable: macOS event-posting access", "samples_ms": [], "failed": 0}
+    mode = "AppKit sendEvent" if label == "Smoosh" else "PID-scoped Quartz event post"
+    samples = []
+    failed = 0
+    for _ in range(KEY_COUNT):
+        os.write(control, b"k")
+        if label == "Smoosh":
+            os.write(app_keys, b"k")
+            reply = read_message(app_times, timeout=1)
+            posted = int(reply[0]) if reply else 0
+        else:
+            posted = int(command(tools / "events", "key", str(pid)))
+        delivered, = report(result, "key", timeout=2)
+        if posted > 0 and delivered >= posted:
+            samples.append((delivered - posted) / 1e6)
+        else:
+            failed += 1
+    return {"mode": mode, "samples_ms": samples, "failed": failed}
+
+
+def trial(tools, label, executable, grid, tmux):
+    with tempfile.TemporaryDirectory(prefix="smoosh-bench-", dir="/private/tmp") as directory:
+        profile = Path(directory)
+        (profile / ".zshenv").write_text('cd -- "$SMOOSH_BENCH_PROFILE"\nunset DYLD_INSERT_LIBRARIES\nexec "$SMOOSH_BENCH_PTY"\n')
+        pipes = ("control", "report", "app-keys", "app-times")
+        for name in pipes:
+            os.mkfifo(profile / name, 0o600)
+        env = {
+            "CFFIXED_USER_HOME": directory, "HOME": directory, "ZDOTDIR": directory,
+            "XDG_CONFIG_HOME": directory, "XDG_STATE_HOME": directory, "XDG_CACHE_HOME": directory,
+            "TMPDIR": directory, "PATH": "/usr/bin:/bin", "SHELL": "/bin/zsh", "LANG": "en_US.UTF-8",
+            "HISTFILE": "/dev/null", "SMOOSH_BENCH_PROFILE": directory, "SMOOSH_BENCH_PTY": str(tools / "pty-probe"),
+            "NSQuitAlwaysKeepsWindows": "NO",
+        }
+        socket = profile / "host/s"
+        app_args = [executable]
+        if label == "Smoosh":
+            env.update(SMOOSH_SESSION_DIRECTORY=str(socket.parent), DYLD_INSERT_LIBRARIES=str(tools / "app-events.dylib"))
+        else:
+            columns, rows = grid
+            app_args.extend([
+                "--config-default-files=false", "--shell-integration=none", "--window-save-state=never",
+                "--auto-update=off", "--font-size=14", f"--window-width={columns}", f"--window-height={rows}",
+                "--scrollback-limit-bytes=50000000", "-e", "/bin/zsh",
+            ])
+        descriptors = [os.open(profile / name, os.O_RDWR | os.O_NONBLOCK) for name in pipes]
+        control, result, _, _ = descriptors
+        try:
+            with (profile / "app.log").open("w") as log:
+                started = clock()
+                app = subprocess.Popen(app_args, cwd=profile, env=env, stdout=log, stderr=log)
+                try:
+                    ready, = report(result, "ready", timeout=8)
+                    pid = app.pid
+                    window_id, width, height = wait_for(lambda: bounds(tools, pid), "benchmark window")
+                    hosts = []
+                    if socket.exists():
+                        hosts = wait_for(lambda: host_processes(socket, tmux, require_client=True), "private tmux client")
+                        ready = clock()
+                    os.write(control, b"r")
+                    columns, rows = report(result, "grid", timeout=2)
+                    matches = (columns, rows) == grid if grid else columns > 0 and rows > 0
+                    if not matches:
+                        raise RuntimeError(f"Expected PTY grid {grid}, {label} reported {(columns, rows)}.")
+                    keys = key_samples(tools, label, pid, descriptors)
+                    os.write(control, b"t")
+                    elapsed, writing, writer_cpu, count = report(result, "throughput", timeout=15)
+                    if count != FIXTURE_BYTES or not 0 < writing <= elapsed:
+                        raise RuntimeError(f"Invalid throughput confirmation {(elapsed, writing, count)}.")
+                    scrolling = scroll(tools, profile, pid, window_id, control, result)
+                    time.sleep(1)
+                    before = clock()
+                    idle_start = [int(command(tools / "events", "cpu", str(process))) for process in [pid, *hosts]]
+                    time.sleep(3)
+                    idle_end = [int(command(tools / "events", "cpu", str(process))) for process in [pid, *hosts]]
+                    after = clock()
+                    busy = [(end - start) / (after - before) * 100 for start, end in zip(idle_start, idle_end)]
+                    os.write(control, b"q")
+                    return {
+                        "grid_columns_rows": [columns, rows], "window_points": [width, height],
+                        "launch_ms": (ready - started) / 1e6, "key": keys,
+                        "backend": "tmux" if hosts else "direct PTY",
+                        "throughput_mib_per_second": count / elapsed * (1e9 / (1024 * 1024)),
+                        "writer_ms": writing / 1e6, "writer_cpu_ms": writer_cpu / 1e6, "throughput_ms": elapsed / 1e6,
+                        "scroll": scrolling, "idle_cpu_percent": sum(busy), "host_idle_cpu_percent": sum(busy[1:]),
+                    }
+                finally:
+                    stop(app)
+        finally:
+            for descriptor in descriptors:
+                os.close(descriptor)
+            if socket.exists() and tmux:
+                subprocess.run([tmux, "-S", socket, "kill-server"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+
+
+def build_tools(directory):
+    command("/usr/bin/clang", "-O3", "-Wall", "-Wextra", "-Werror", HERE / "pty-probe.c", "-o", directory / "pty-probe")
+    command("/usr/bin/clang", "-O2", "-Wall", "-Wextra", "-Werror", "-framework", "CoreGraphics", "-framework", "CoreFoundation", HERE / "events.c", "-o", directory / "events")
+    command("/usr/bin/clang", "-O2", "-Wall", "-Wextra", "-Werror", "-fobjc-arc", "-dynamiclib", "-framework", "AppKit", HERE / "app-events.m", "-o", directory / "app-events.dylib")
+    command("/usr/bin/swiftc", "-O", "-parse-as-library", HERE / "frames.swift", "-o", directory / "frames", timeout=60)
+
+
+def summary(values):
+    if not values:
+        return None
+    ordered = sorted(values)
+    return {
+        "n": len(values), "median": statistics.median(ordered),
+        "min": ordered[0], "max": ordered[-1], "p95": ordered[math.ceil(0.95 * len(values)) - 1],
+    }
+
+
+def summarize(runs):
+    return {
+        "launch_ms": summary([run["launch_ms"] for run in runs]),
+        "key_ms": summary([key for run in runs for key in run["key"]["samples_ms"]]),
+        "failed_keys": sum(run["key"]["failed"] for run in runs),
+        "throughput_mib_per_second": summary([run["throughput_mib_per_second"] for run in runs]),
+        "scroll_changed_frames_per_second": summary([run["scroll"]["changed_frames_per_second"] for run in runs if "changed_frames_per_second" in run["scroll"]]),
+        "idle_cpu_percent": summary([run["idle_cpu_percent"] for run in runs]),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ghostty", type=Path, required=True, help="Official Ghostty.app release bundle")
+    parser.add_argument("--smoosh", type=Path, default=HERE.parents[1] / ".build/Smoosh.app", help="Smoosh release bundle")
+    parser.add_argument("--trials", type=int, default=5, choices=range(1, 21), metavar="1–20")
+    args = parser.parse_args()
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        parser.error("Run this benchmark on an Apple Silicon Mac with a logged-in desktop.")
+    executables = {
+        "Smoosh": args.smoosh.resolve() / "Contents/MacOS/Smoosh",
+        "Ghostty": args.ghostty.resolve() / "Contents/MacOS/ghostty",
+    }
+    for executable in executables.values():
+        if not executable.is_file():
+            parser.error(f"App executable missing in {executable.parents[2].name}.")
+    command("/usr/bin/codesign", "--verify", "--strict", args.ghostty.resolve())
+    metadata = {
+        "checkout_commit": command("/usr/bin/git", "-C", HERE, "rev-parse", "HEAD"),
+        "machine": command("/usr/sbin/sysctl", "-n", "hw.model", "machdep.cpu.brand_string", "hw.memsize", "hw.ncpu").splitlines(),
+        "macos": command("/usr/bin/sw_vers").splitlines(),
+        "swift": command("/usr/bin/swift", "--version").splitlines(),
+        "ghostty": command(executables["Ghostty"], "+version").splitlines(),
+        "display_modes": re.findall(r"(?:UI Looks like|Resolution):\s*([^\n]+)", command("/usr/sbin/system_profiler", "SPDisplaysDataType")),
+        "start_load_average": os.getloadavg(),
+        "font": "Bundled JetBrains Mono at 14 pt for the direct PTY baseline",
+        "binary_sha256": {label: hashlib.sha256(path.read_bytes()).hexdigest() for label, path in executables.items()},
+        "throughput_bytes_per_trial": FIXTURE_BYTES,
+    }
+    runs = {label: [] for label in executables}
+    errors = []
+    grid = None
+    tmux = shutil.which("tmux", path="/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin")
+    with tempfile.TemporaryDirectory(prefix="smoosh-bench-tools-", dir="/private/tmp") as build:
+        tools = Path(build)
+        build_tools(tools)
+        for index in range(args.trials):
+            for label in executables:
+                if label == "Ghostty" and grid is None:
+                    errors.append({"app": label, "trial": index + 1, "error": "Smoosh grid unavailable"})
+                    continue
+                try:
+                    sample = trial(tools, label, executables[label], grid, tmux)
+                except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
+                    errors.append({"app": label, "trial": index + 1, "error": str(error)})
+                    continue
+                if label == "Smoosh":
+                    grid = tuple(sample["grid_columns_rows"])
+                runs[label].append(sample)
+    metadata["end_load_average"] = os.getloadavg()
+    print(json.dumps({"metadata": metadata, "summary": {label: summarize(samples) for label, samples in runs.items()}, "errors": errors, "runs": runs}, indent=2))
+    return 1 if errors or any(run["key"]["failed"] for samples in runs.values() for run in samples) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
