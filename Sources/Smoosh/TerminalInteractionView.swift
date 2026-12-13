@@ -3,7 +3,7 @@ import GhosttyTerminal
 
 /// AppKit edit commands for a single surface. The field editor still handles its own clipboard.
 @MainActor
-final class TerminalInteractionView: TerminalView {
+final class TerminalInteractionView: TerminalInputView {
     weak var attachedSurface: TerminalSurface?
     var pasteboard: NSPasteboard = .general
 

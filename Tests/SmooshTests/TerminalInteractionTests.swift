@@ -70,7 +70,16 @@ extension TerminalSmokeTests {
     }
 
     @Test func copiesSoftWrapsAndOpensAnExplicitLink() async throws {
-        let session = try await TerminalInteractionSession()
+        try await checkCopyAndLink(useSessionHost: false)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SMOOSH_TEST_HOSTED"] == "1"))
+    func hostedTerminalCopiesSoftWrapsAndOpensAnExplicitLink() async throws {
+        try await checkCopyAndLink(useSessionHost: true)
+    }
+
+    private func checkCopyAndLink(useSessionHost: Bool) async throws {
+        let session = try await TerminalInteractionSession(useSessionHost: useSessionHost)
         defer { session.close() }
         try session.enter("stty size > grid")
         try await session.wait("terminal grid") { session.exists("grid") }

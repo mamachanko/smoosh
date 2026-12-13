@@ -9,25 +9,51 @@ final class TerminalInteractionSession {
     let directory: URL
     let controller: TerminalWindow
     let window: NSWindow
-    let pasteboard = NSPasteboard.withUniqueName()
+    let pasteboard: NSPasteboard
+    private let hosted: HostedTerminal?
     private let menu: NSMenu
 
     var terminal: TerminalInteractionView { controller.terminal }
 
-    init() async throws {
+    init(useSessionHost: Bool = false) async throws {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         app.finishLaunching()
-        directory = URL(fileURLWithPath: "/tmp/smoosh-\(UUID().uuidString.prefix(8))", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let directory = URL(fileURLWithPath: "/tmp/smoosh-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+        )
+        var completed = false
+        var createdHost: HostedTerminal?
+        defer {
+            if !completed {
+                if let createdHost { _ = try? createdHost.host.end(createdHost.reference) }
+                try? FileManager.default.removeItem(at: directory)
+            }
+        }
         menu = SmooshApplication().makeMenu()
-        controller = TerminalWindow(options: TerminalSurfaceOptions(
-            workingDirectory: directory.path,
-            envVars: ["HOME": directory.path, "ZDOTDIR": directory.path, "HISTFILE": "/dev/null",
-                      "XDG_CONFIG_HOME": directory.path, "XDG_DATA_HOME": directory.path],
-            command: "/bin/zsh -f"
-        ))
+        let shellEnvironment = ["HOME": directory.path, "ZDOTDIR": directory.path, "HISTFILE": "/dev/null",
+                                "XDG_CONFIG_HOME": directory.path, "XDG_DATA_HOME": directory.path]
+        if useSessionHost {
+            var environment = ProcessInfo.processInfo.environment
+            environment["SMOOSH_SESSION_DIRECTORY"] = directory.appending(path: "host").path
+            let host = try TerminalSessionHost.local(environment: environment)
+            createdHost = try host.create(
+                workingDirectory: directory.path, command: ["/bin/zsh", "-f"], environment: shellEnvironment
+            )
+        }
+        hosted = createdHost
+        if let hosted {
+            controller = TerminalWindow(hostedTerminal: hosted)
+        } else {
+            controller = TerminalWindow(options: TerminalSurfaceOptions(
+                workingDirectory: directory.path, envVars: shellEnvironment, command: "/bin/zsh -f"
+            ))
+        }
         window = try #require(controller.window)
+        self.directory = directory
+        pasteboard = NSPasteboard.withUniqueName()
+        completed = true
         controller.terminal.pasteboard = pasteboard
         controller.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
@@ -44,7 +70,12 @@ final class TerminalInteractionSession {
     }
 
     func close() {
-        window.close()
+        if let hosted {
+            _ = try? hosted.host.end(hosted.reference)
+            TerminalSmokeTests.retireHostedWindow(controller)
+        } else {
+            window.close()
+        }
         pasteboard.releaseGlobally()
         try? FileManager.default.removeItem(at: directory)
     }

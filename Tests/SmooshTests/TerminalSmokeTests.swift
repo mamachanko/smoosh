@@ -1,24 +1,32 @@
 import AppKit
 import GhosttyTerminal
+import SwiftUI
 import Testing
 @testable import Smoosh
 
-@Suite(.serialized)
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["SMOOSH_TEST_SCENARIO"] != "unicode"))
 @MainActor
 struct TerminalSmokeTests {
-    @Test func interactiveShell() throws {
+    // Keep retired AppKit views alive through SwiftPM's test reporting. The
+    // pinned Ghostty can block when tearing down a command surface in-process.
+    private static var retiredHostedWindows: [TerminalWindow] = []
+
+    static func retireHostedWindow(_ controller: TerminalWindow) {
+        controller.window?.close()
+        controller.window?.contentView = nil
+        retiredHostedWindows.append(controller)
+    }
+
+    @Test(.enabled(if:
+        ProcessInfo.processInfo.environment["SMOOSH_TEST_HOSTED"] != "1"
+    ))
+    func interactiveShell() async throws {
         let local = FileManager.default
         let scratch = local.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try local.createDirectory(at: scratch, withIntermediateDirectories: false)
         defer { try? local.removeItem(at: scratch) }
 
-        let nvim = try #require(
-            (ProcessInfo.processInfo.environment["PATH"] ?? "")
-                .split(separator: ":")
-                .map { "\($0)/nvim" }
-                .first { local.isExecutableFile(atPath: $0) },
-            "Install Neovim and put nvim on PATH before running this smoke test."
-        )
+        let nvim = try executable("nvim")
         try """
         \(quoted(nvim)) -u NONE -i NONE -n +'autocmd VimEnter * call writefile(["ready"], "editor-ready")'
         echo $? > editor-status
@@ -45,12 +53,14 @@ struct TerminalSmokeTests {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         app.finishLaunching()
+        let config = scratch.appending(path: "config.toml")
+        let settingsApp = SmooshApplication(settingsURL: config)
         let started = DispatchTime.now()
         let controller = TerminalWindow(options: TerminalSurfaceOptions(
             workingDirectory: scratch.path,
             envVars: ["HISTFILE": "/dev/null", "ZDOTDIR": scratch.path],
             command: "/bin/zsh -f"
-        ))
+        ), terminalController: settingsApp.terminalController)
         let window = try #require(controller.window)
         defer { window.orderOut(nil) }
         controller.showWindow(nil)
@@ -115,10 +125,297 @@ struct TerminalSmokeTests {
         }
         #expect(terminal.selectionRegion != nil)
 
-        try verifyQuitShortcut(in: window, terminal: terminal)
         try checkIdleFrame(in: window)
         try captureHandcraftedWindow(controller)
+        try await checkLiveSettings(in: window, terminal: terminal, using: settingsApp, config: config)
+        try verifyQuitShortcut(in: window, terminal: terminal)
         try checkWindowControls(window)
+    }
+
+    private func checkLiveSettings(
+        in window: NSWindow, terminal: TerminalView, using settingsApp: SmooshApplication, config: URL
+    ) async throws {
+        let scratch = config.deletingLastPathComponent()
+        try """
+        for attempt in {1..100}; do
+            size=$(stty size)
+            if [[ $size != $(<$1) ]]; then
+                echo "$size" > "$2"
+                break
+            fi
+            sleep 0.01
+        done
+        """.write(to: scratch.appending(path: "settings-resize.zsh"), atomically: true, encoding: .utf8)
+
+        let app = NSApplication.shared
+        let controller = settingsApp.terminalController
+        let oldMenu = app.mainMenu
+        defer { app.mainMenu = oldMenu }
+        app.mainMenu = settingsApp.makeMenu()
+
+        try enter("echo $$ > pid; stty size > settings-before", in: window)
+        let pid = try waitForFile("pid", in: scratch)
+        let initialGrid = try waitForFile("settings-before", in: scratch)
+        let shortcut = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: ",", charactersIgnoringModifiers: ",",
+            isARepeat: false, keyCode: 43
+        ))
+        let terminalHandledSettings = terminal.performKeyEquivalent(with: shortcut)
+        #expect(!terminalHandledSettings)
+        app.sendEvent(shortcut)
+        let panel = try #require(app.windows.first { $0.title == "Smoosh Settings" })
+        defer { panel.close() }
+
+        let hostingView = try #require(panel.contentViewController as? NSHostingController<SettingsView>)
+        let editor = hostingView.rootView.editor
+        #expect(editor.fontSize == 14.0.formatted())
+        let original = try String(contentsOf: config, encoding: .utf8)
+        try (original + "\n[shortcuts]\nsettings = \"super+,\"\n").write(to: config, atomically: true, encoding: .utf8)
+        let beforeInvalidEdit = try Data(contentsOf: config)
+        editor.fontSize = "22pt"
+        editor.apply()
+        #expect(editor.editError?.contains("6 to 72 points") == true)
+        #expect(try Data(contentsOf: config) == beforeInvalidEdit)
+        #expect(controller.renderedConfig.contains("font-size = 14"))
+        editor.fontSize = 22.0.formatted()
+        editor.apply()
+        #expect(editor.editError == nil)
+        let saved = try String(contentsOf: config, encoding: .utf8)
+        #expect(saved.contains("font-size = 22"))
+        #expect(saved.contains("[shortcuts]"))
+        #expect(saved.contains("super+,"))
+        window.makeKeyAndOrderFront(nil)
+        try enter("echo $$ > ui-pid; source settings-resize.zsh settings-before ui-size", in: window)
+        #expect(try waitForFile("ui-pid", in: scratch) == pid)
+        let uiGrid = try waitForFile("ui-size", in: scratch)
+        #expect(uiGrid != initialGrid)
+
+        panel.makeKeyAndOrderFront(nil)
+        try "[terminal]\nfont-size = [\n".write(to: config, atomically: true, encoding: .utf8)
+        try await eventually("TOML syntax error in the settings window") {
+            editor.store.fileError?.contains("Invalid TOML syntax at line") == true ? true : nil
+        }
+        #expect(editor.fontSize == 22.0.formatted())
+        #expect(controller.renderedConfig.contains("font-size = 22"))
+
+        try "[terminal]\nfont-size = 90\n".write(to: config, atomically: true, encoding: .utf8)
+        try await eventually("out-of-range font size error") {
+            editor.store.fileError?.contains("6 to 72 points") == true ? true : nil
+        }
+        #expect(editor.fontSize == 22.0.formatted())
+
+        try """
+        [terminal]
+        font-family = "Menlo"
+        font-size = 30.5
+        ligatures = false
+
+        [terminal.colors]
+        background = "#101820"
+        """.write(to: config, atomically: false, encoding: .utf8)
+        try await eventually("updated font size in the settings window") {
+            editor.fontSize == 30.5.formatted() ? true : nil
+        }
+        #expect(editor.store.fileError == nil)
+        #expect(controller.backgroundColor == TerminalColor(red: 0x10, green: 0x18, blue: 0x20))
+        #expect(controller.renderedConfig.contains("font-family = Menlo"))
+        #expect(controller.renderedConfig.contains("font-feature = -calt, -liga, -dlig"))
+        window.makeKeyAndOrderFront(nil)
+        try enter("echo $$ > toml-pid; source settings-resize.zsh ui-size toml-size", in: window)
+        #expect(try waitForFile("toml-pid", in: scratch) == pid)
+        #expect(try waitForFile("toml-size", in: scratch) != uiGrid)
+
+        let relaunched = SettingsStore(url: config)
+        #expect(relaunched.fileError == nil)
+        #expect(relaunched.terminal.fontFamily == "Menlo")
+        #expect(relaunched.terminal.fontSize == 30.5)
+        #expect(relaunched.terminal.background == "#101820")
+        #expect(!relaunched.terminal.ligatures)
+    }
+
+    @discardableResult
+    private func eventually<T>(_ label: String, _ ready: () -> T?) async throws -> T {
+        let deadline = ContinuousClock.now + .seconds(4)
+        while ContinuousClock.now < deadline {
+            if let result = ready() { return result }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        Issue.record("Timed out waiting for \(label).")
+        throw CocoaError(.fileReadUnknown)
+    }
+
+    @Test(.enabled(if:
+        ProcessInfo.processInfo.environment["SMOOSH_TEST_HOSTED"] == "1"
+    ))
+    func hostedEditorReattachesAndReceivesKeysAndResize() async throws {
+        let local = FileManager.default
+        let scratch = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("smoosh-editor-\(UUID().uuidString)", isDirectory: true)
+        try local.createDirectory(at: scratch, withIntermediateDirectories: false)
+        defer { try? local.removeItem(at: scratch) }
+
+        let nvim = try executable("nvim")
+        let tmux = try executable("tmux")
+        let hostDirectory = scratch.appendingPathComponent("host")
+        let host = try TerminalSessionHost(executable: tmux, directory: hostDirectory)
+        let socket = hostDirectory.appendingPathComponent("s").path
+        let editorText = "unsaved editor display"
+        let secondLine = "keep this cursor position"
+        try """
+        call setline(1, ["\(editorText)", "\(secondLine)"])
+        call cursor(2, 7)
+        nnoremap <silent> X :call writefile([string(getpid()), string(line('.')), string(col('.')), string(&columns), string(&lines)] + getline(1, '$'), 'editor-state')<CR>
+        """.write(to: scratch.appendingPathComponent("editor.vim"), atomically: true, encoding: .utf8)
+
+        try """
+        import os, select, sys, termios, tty
+        fd = sys.stdin.fileno()
+        state = termios.tcgetattr(fd)
+        tty.setcbreak(fd)
+        try:
+            with open("counter-pid", "w") as marker:
+                marker.write(str(os.getpid()))
+            for count in range(1000):
+                print(f"counter output {count}", flush=True)
+                if select.select([fd], [], [], 0.06)[0] and os.read(fd, 1) == b"q":
+                    with open("counter-input", "w") as marker:
+                        marker.write(f"{os.getpid()} q")
+                    break
+            else:
+                sys.exit(1)
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, state)
+        os.execv(sys.argv[1], [sys.argv[1], "-u", "NONE", "-i", "NONE", "-n", "-S", "editor.vim"])
+        """.write(to: scratch.appendingPathComponent("counter.py"), atomically: true, encoding: .utf8)
+
+        let hosted = try host.create(
+            workingDirectory: scratch.path,
+            command: ["/usr/bin/python3", "counter.py", nvim]
+        )
+        defer { _ = try? host.end(hosted.reference) }
+        let app = NSApplication.shared
+        let originalDelegate = app.delegate
+        let testDelegate = TestApplicationDelegate()
+        app.delegate = testDelegate
+        defer {
+            app.delegate = originalDelegate
+            withExtendedLifetime(testDelegate) {}
+        }
+        app.setActivationPolicy(.regular)
+        app.finishLaunching()
+        app.activate()
+
+        let preferencesController = TerminalPreferences.makeController()
+        let settings = SettingsStore(url: scratch.appending(path: "config.toml")) { preferences in
+            try preferences.apply(to: preferencesController)
+        }
+        let counterPID = try await withHostedWindow(hosted, tmux: tmux, socket: socket, preferences: preferencesController) { controller, _ in
+            try await waitForSurfaceText("counter output", in: controller)
+            return try waitForFile("counter-pid", in: scratch)
+        }
+        let counterAttachment = try #require(try host.attachment(for: hosted.reference))
+        let original = try await withHostedWindow(counterAttachment, tmux: tmux, socket: socket, preferences: preferencesController) { controller, window in
+            try await waitForSurfaceText("counter output", in: controller)
+            try sendKey("q", keyCode: 12, to: window)
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(try waitForFile("counter-input", in: scratch) == "\(counterPID) q")
+            try await waitForSurfaceText(editorText, in: controller)
+            return try editorState(in: window, scratch: scratch)
+        }
+        try #require(original.count == 7)
+        #expect(Array(original[1...2]) == ["2", "7"])
+        #expect(Array(original.suffix(2)) == [editorText, secondLine])
+
+        let restored = try #require(try host.attachment(for: hosted.reference))
+        try await withHostedWindow(restored, tmux: tmux, socket: socket, preferences: preferencesController) { controller, window in
+            try await waitForSurfaceText(editorText, in: controller)
+            #expect(try editorState(in: window, scratch: scratch) == original)
+
+            window.setContentSize(NSSize(width: 720, height: 410))
+            let resized = try await changedEditorGrid(from: original, in: window, scratch: scratch)
+            #expect(resized[3] != original[3])
+            #expect(resized[4] != original[4])
+
+            var larger = settings.terminal
+            larger.fontSize = 24
+            try settings.save(larger, replacing: settings.terminal)
+            #expect(preferencesController.renderedConfig.contains("font-size = 24"))
+            let restyled = try await changedEditorGrid(from: resized, in: window, scratch: scratch)
+            #expect(restyled[3] != resized[3])
+            #expect(restyled[4] != resized[4])
+            print("Hosted Neovim \(restyled[0]) received AppKit key events and resized from \(original[3])×\(original[4]) to \(restyled[3])×\(restyled[4])")
+        }
+    }
+
+    private func changedEditorGrid(from previous: [String], in window: NSWindow, scratch: URL) async throws -> [String] {
+        let deadline = ContinuousClock.now + .seconds(5)
+        var resized = try editorState(in: window, scratch: scratch)
+        while Array(resized.dropFirst(3).prefix(2)) == Array(previous[3...4]), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+            resized = try editorState(in: window, scratch: scratch)
+        }
+        try #require(resized.count == 7)
+        #expect(Array(resized.prefix(3)) == Array(previous.prefix(3)))
+        #expect(Array(resized.suffix(2)) == Array(previous.suffix(2)))
+        return resized
+    }
+
+    private final class TestApplicationDelegate: NSObject, NSApplicationDelegate {
+        func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    }
+
+    private func executable(_ name: String) throws -> String {
+        try #require(
+            (ProcessInfo.processInfo.environment["PATH"] ?? "")
+                .split(separator: ":")
+                .map { "\($0)/\(name)" }
+                .first { FileManager.default.isExecutableFile(atPath: $0) },
+            "Install \(name) and put it on PATH before running this smoke test."
+        )
+    }
+
+    private func withHostedWindow<Value>(
+        _ hosted: HostedTerminal, tmux: String, socket: String, preferences: TerminalController,
+        exercise: @MainActor (TerminalWindow, NSWindow) async throws -> Value
+    ) async throws -> Value {
+        let controller = TerminalWindow(hostedTerminal: hosted, terminalController: preferences)
+        let window = try #require(controller.window)
+        defer {
+            // End the fixture's client before freeing its embedded PTY. In
+            // the packaged app the final window instead ends the GUI process.
+            let detach = Process()
+            detach.executableURL = URL(fileURLWithPath: tmux)
+            detach.arguments = ["-S", socket, "detach-client"]
+            if (try? detach.run()) != nil { detach.waitUntilExit() }
+            Self.retireHostedWindow(controller)
+        }
+        controller.showWindow(nil)
+        window.makeKeyAndOrderFront(nil)
+        try #require(window.firstResponder === controller.terminal)
+        return try await exercise(controller, window)
+    }
+
+    private func editorState(in window: NSWindow, scratch: URL) throws -> [String] {
+        let marker = scratch.appendingPathComponent("editor-state")
+        try sendKey("X", keyCode: 7, modifiers: .shift, to: window)
+        let state = try waitForFile("editor-state", in: scratch).components(separatedBy: "\n")
+        try FileManager.default.removeItem(at: marker)
+        return state
+    }
+
+    private func waitForSurfaceText(_ text: String, in controller: TerminalWindow) async throws {
+        let terminal = controller.terminal
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+            terminal.performBindingAction("select_all")
+            if terminal.selectionRegion != nil, controller.terminalSurface?.readSelection()?.contains(text) == true {
+                return
+            }
+        }
+        try #require(Bool(false), "The visible terminal selection did not include \(text).")
     }
 
     private func checkIdleFrame(in window: NSWindow) throws {
@@ -215,7 +512,7 @@ struct TerminalSmokeTests {
         defer { app.mainMenu = previousMenu }
 
         let menu = SmooshApplication().makeMenu()
-        let quit = try #require(menu.items.first?.submenu?.items.first)
+        let quit = try #require(menu.items.first?.submenu?.item(withTitle: "Quit Smoosh"))
         #expect(quit.action == #selector(NSApplication.terminate(_:)))
         let recorder = QuitRecorder()
         quit.target = recorder
