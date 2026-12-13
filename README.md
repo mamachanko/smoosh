@@ -17,7 +17,21 @@ open .build/Smoosh.app
 
 Press **⌘,** and choose a font family, size, ligatures and terminal colors. Select **Apply** to update the running terminal and save the changes to `~/Library/Application Support/Smoosh/config.toml`. **Reveal TOML in Finder** opens the containing folder.
 
-You can also edit the file directly. Save it as UTF-8. Missing settings use the defaults, and the settings window reports syntax or value errors while the app keeps the last working appearance. Fix the file and save it again to recover. Applying through the app updates the changed settings and preserves other values, comments and formatting. For panel editing, put the settings on individual lines in `[terminal]` or `[terminal.colors]`. The panel reports settings it cannot edit safely, such as a font family in a multiline string. Set `SMOOSH_CONFIG_FILE` when launching Smoosh from the command line to use a separate config file.
+You can also edit the file directly. Save it as UTF-8. Missing settings use the defaults, and the settings window reports syntax or value errors while the app keeps the last working appearance. Fix the file and save it again to recover. Applying through the app updates the changed settings and preserves other values, comments and formatting. For panel editing, put the settings on individual lines in `[terminal]`, `[terminal.colors]` or `[scratch]`. The panel reports settings it cannot edit safely, such as a font family in a multiline string. Set `SMOOSH_CONFIG_FILE` when launching Smoosh from the command line to use a separate config file.
+
+## Scratch terminal
+
+Choose **Window → Toggle Scratch Terminal** to open a drop-down shell with its own working directory and session. Toggle it again or close the panel to return keyboard input to the previous window. Hiding the panel leaves its shell and running jobs intact. With tmux installed, the scratch session can also reconnect after Smoosh quits.
+
+The global shortcut is off by default. In **Settings → Scratch Terminal**, enable it and choose **Apply**, or edit these values in TOML:
+
+```toml
+[scratch]
+enabled = true
+shortcut = "control+option+shift+space"
+```
+
+Use at least two of `command`, `control`, `option` and `shift`, followed by a letter, digit, `space`, `grave` or `f1` through `f20`. Letters and digits refer to positions on a US keyboard. If the combination is unavailable, choose another in Settings. Smoosh stays running after its last window closes while the global shortcut is active. Use **⌘Q** to quit.
 
 ## Smoke test
 

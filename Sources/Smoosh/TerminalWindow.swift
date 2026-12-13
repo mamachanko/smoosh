@@ -24,8 +24,12 @@ final class TerminalWindow: NSWindowController, NSWindowDelegate, TerminalSurfac
         self.init(hostedTerminal: hosted, terminalController: terminalController)
     }
 
-    convenience init(hostedTerminal: HostedTerminal, terminalController: TerminalController = TerminalPreferences.makeController()) {
-        self.init(options: hostedTerminal.options, terminalController: terminalController)
+    convenience init(
+        hostedTerminal: HostedTerminal,
+        terminalController: TerminalController = TerminalPreferences.makeController(),
+        window: NSWindow? = nil
+    ) {
+        self.init(options: hostedTerminal.options, terminalController: terminalController, window: window)
         watchSession(hostedTerminal)
         if hostedTerminal.replacedMissingSession {
             showSessionStatus("Previous session ended · New shell")
@@ -37,8 +41,12 @@ final class TerminalWindow: NSWindowController, NSWindowDelegate, TerminalSurfac
         window?.titleVisibility = .visible
     }
 
-    init(options: TerminalSurfaceOptions, terminalController: TerminalController = TerminalPreferences.makeController()) {
-        let window = NSWindow(
+    init(
+        options: TerminalSurfaceOptions,
+        terminalController: TerminalController = TerminalPreferences.makeController(),
+        window suppliedWindow: NSWindow? = nil
+    ) {
+        let window = suppliedWindow ?? NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
@@ -49,7 +57,7 @@ final class TerminalWindow: NSWindowController, NSWindowDelegate, TerminalSurfac
         super.init(window: window)
 
         window.delegate = self
-        window.title = "Smoosh"
+        if suppliedWindow == nil { window.title = "Smoosh" }
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.appearance = NSAppearance(named: .darkAqua)
@@ -57,7 +65,7 @@ final class TerminalWindow: NSWindowController, NSWindowDelegate, TerminalSurfac
         window.standardWindowButton(.miniaturizeButton)?.setAccessibilityLabel("Minimize")
         window.standardWindowButton(.zoomButton)?.setAccessibilityLabel("Zoom or Full Screen")
         window.minSize = NSSize(width: 300, height: 180)
-        window.center()
+        if suppliedWindow == nil { window.center() }
 
         terminal.setAccessibilityLabel("Terminal")
         terminal.delegate = self

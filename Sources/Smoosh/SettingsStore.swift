@@ -17,13 +17,21 @@ final class SettingsStore {
 
     let url: URL
     private(set) var terminal = TerminalPreferences()
+    private(set) var scratch = ScratchPreferences()
+    private(set) var scratchShortcutError: String?
     private(set) var fileError: String?
     @ObservationIgnored private var lastRead: Data?
     @ObservationIgnored private var watchTask: Task<Void, Never>?
     private let apply: (TerminalPreferences) throws -> Void
+    private let applyScratch: (ScratchPreferences) -> String?
 
-    init(url: URL = defaultURL, apply: @escaping (TerminalPreferences) throws -> Void = { _ in }) {
+    init(
+        url: URL = defaultURL,
+        apply: @escaping (TerminalPreferences) throws -> Void = { _ in },
+        applyScratch: @escaping (ScratchPreferences) -> String? = { _ in nil }
+    ) {
         self.url = url
+        self.applyScratch = applyScratch
         self.apply = apply
         reload(createIfMissing: true)
         watchTask = Task { [weak self] in
@@ -45,18 +53,29 @@ final class SettingsStore {
     }
 
     func save(_ proposed: TerminalPreferences, replacing original: TerminalPreferences) throws {
+        try save(proposed, replacing: original, scratch: scratch, replacingScratch: scratch)
+    }
+
+    func save(
+        _ proposed: TerminalPreferences, replacing original: TerminalPreferences,
+        scratch nextScratch: ScratchPreferences, replacingScratch originalScratch: ScratchPreferences
+    ) throws {
         reload()
         if let fileError {
             throw PreferencesIssue(fileError)
         }
-        guard original == terminal else {
+        guard original == terminal, originalScratch == scratch else {
             throw PreferencesIssue("Settings changed on disk. Review the current values before applying edits.")
         }
         let next = try proposed.validated()
-        guard next != terminal, let lastRead else { return }
+        guard next != terminal || nextScratch != scratch else {
+            if scratchShortcutError != nil { scratchShortcutError = applyScratch(scratch) }
+            return
+        }
+        guard let lastRead else { return }
         let root = try readDocument(lastRead)
-        let data = try updatedContents(from: lastRead, root: root, next: next)
-        try apply(next)
+        let data = try updatedContents(from: lastRead, root: root, next: next, scratch: nextScratch)
+        if next != terminal { try apply(next) }
         do {
             let target = url.resolvingSymlinksInPath()
             guard try Data(contentsOf: target) == lastRead else {
@@ -64,7 +83,7 @@ final class SettingsStore {
             }
             try data.write(to: target, options: .atomic)
         } catch {
-            try apply(terminal)
+            if next != terminal { try apply(terminal) }
             if let conflict = error as? PreferencesIssue {
                 reload()
                 throw conflict
@@ -73,6 +92,13 @@ final class SettingsStore {
         }
         self.lastRead = data
         terminal = next
+        updateScratch(nextScratch)
+    }
+
+    private func updateScratch(_ next: ScratchPreferences) {
+        guard next != scratch else { return }
+        scratchShortcutError = applyScratch(next)
+        scratch = next
     }
 
     private func reload(createIfMissing: Bool = false) {
@@ -82,10 +108,12 @@ final class SettingsStore {
             lastRead = data
             let root = try readDocument(data)
             let next = try Self.preferences(in: root).validated()
+            let nextScratch = try Self.scratchPreferences(in: root)
             if next != terminal {
                 try apply(next)
                 terminal = next
             }
+            updateScratch(nextScratch)
             fileError = nil
         } catch {
             fileError = error.localizedDescription
@@ -154,6 +182,24 @@ final class SettingsStore {
         return settings
     }
 
+    private static func scratchPreferences(in root: Table) throws -> ScratchPreferences {
+        var settings = ScratchPreferences()
+        guard let scratch = try table("scratch", in: root, path: "scratch") else { return settings }
+        if let value = scratch["enabled"] {
+            guard case .boolean(let enabled) = value else {
+                throw PreferencesIssue("Set scratch.enabled to true or false.")
+            }
+            settings.enabled = enabled
+        }
+        if let value = scratch["shortcut"] {
+            guard case .string(let shortcut) = value else {
+                throw PreferencesIssue("Set scratch.shortcut to a quoted key combination.")
+            }
+            settings.shortcut = try ScratchShortcut(shortcut)
+        }
+        return settings
+    }
+
     private static func table(_ key: String, in parent: Table, path: String) throws -> Table? {
         guard let value = parent[key] else { return nil }
         guard case .table(let table) = value else {
@@ -162,7 +208,9 @@ final class SettingsStore {
         return table
     }
 
-    private func updatedContents(from data: Data, root: Table, next: TerminalPreferences) throws -> Data {
+    private func updatedContents(
+        from data: Data, root: Table, next: TerminalPreferences, scratch nextScratch: ScratchPreferences
+    ) throws -> Data {
         var source = SettingsSource(data: data, root: root)
         if next.fontFamily != terminal.fontFamily {
             try source.set("font-family", in: .terminal, to: .string(next.fontFamily))
@@ -176,8 +224,16 @@ final class SettingsStore {
         for color in TerminalPreferences.colors where next[keyPath: color.value] != terminal[keyPath: color.value] {
             try source.set(color.key, in: .colors, to: .string(next[keyPath: color.value]))
         }
+        if nextScratch.enabled != scratch.enabled {
+            try source.set("enabled", in: .scratch, to: .boolean(nextScratch.enabled))
+        }
+        if nextScratch.shortcut != scratch.shortcut {
+            try source.set("shortcut", in: .scratch, to: .string(nextScratch.shortcut.description))
+        }
         let updated = Data(source.text.utf8)
-        guard let decoded = try? readDocument(updated), try Self.preferences(in: decoded).validated() == next else {
+        guard let decoded = try? readDocument(updated),
+              try Self.preferences(in: decoded).validated() == next,
+              try Self.scratchPreferences(in: decoded) == nextScratch else {
             throw SettingsSource.unsupportedLayout
         }
         return updated
@@ -185,11 +241,16 @@ final class SettingsStore {
 
     private static func defaultContents() throws -> Data {
         let settings = TerminalPreferences()
+        let scratch = ScratchPreferences()
         var colors: Table = [:]
         for color in TerminalPreferences.colors {
             colors[color.key] = .string(settings[keyPath: color.value])
         }
         let root: Table = [
+            "scratch": .table([
+                "enabled": .boolean(scratch.enabled),
+                "shortcut": .string(scratch.shortcut.description),
+            ]),
             "terminal": .table([
                 "font-family": .string(settings.fontFamily),
                 "font-size": .float(settings.fontSize),
@@ -209,9 +270,11 @@ private struct SettingsSource {
     enum Section: String {
         case terminal
         case colors = "terminal.colors"
+        case scratch
 
         func table(in root: Table) -> Table? {
-            guard case .table(let terminal) = root["terminal"] else { return nil }
+            if self == .scratch, case .table(let scratch) = root["scratch"] { return scratch }
+            guard self != .scratch, case .table(let terminal) = root["terminal"] else { return nil }
             if self == .terminal { return terminal }
             guard case .table(let colors) = terminal["colors"] else { return nil }
             return colors
@@ -219,7 +282,7 @@ private struct SettingsSource {
     }
 
     static var unsupportedLayout: PreferencesIssue {
-        PreferencesIssue("Edit this setting in TOML or move it to its own line under [terminal] or [terminal.colors] before applying in the panel.")
+        PreferencesIssue("Edit this setting in TOML or move it to its own line under [terminal], [terminal.colors] or [scratch] before applying in the panel.")
     }
 
     private(set) var text: String

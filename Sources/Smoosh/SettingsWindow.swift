@@ -29,6 +29,9 @@ final class SettingsEditor {
     let store: SettingsStore
     private(set) var original: TerminalPreferences
     private(set) var editError: String?
+    private var originalScratch: ScratchPreferences
+    var scratchEnabled: Bool
+    var scratchShortcut: String
     var draft: TerminalPreferences
     var fontSize: String
     private let sizeFormat: FloatingPointFormatStyle<Double>
@@ -37,12 +40,16 @@ final class SettingsEditor {
         self.store = store
         sizeFormat = .number.locale(locale)
         original = store.terminal
+        originalScratch = store.scratch
+        scratchEnabled = store.scratch.enabled
+        scratchShortcut = store.scratch.shortcut.description
         draft = store.terminal
         fontSize = store.terminal.fontSize.formatted(sizeFormat)
     }
 
     var hasChanges: Bool {
         draft != original || fontSize != original.fontSize.formatted(sizeFormat)
+            || scratchEnabled != originalScratch.enabled || scratchShortcut != originalScratch.shortcut.description
     }
 
     func apply() {
@@ -51,8 +58,9 @@ final class SettingsEditor {
             next.fontSize = fontSize == original.fontSize.formatted(sizeFormat)
                 ? original.fontSize
                 : try parsedFontSize()
-            try store.save(next, replacing: original)
-            update(from: store.terminal)
+            let nextScratch = ScratchPreferences(enabled: scratchEnabled, shortcut: try ScratchShortcut(scratchShortcut))
+            try store.save(next, replacing: original, scratch: nextScratch, replacingScratch: originalScratch)
+            update()
         } catch {
             editError = error.localizedDescription
         }
@@ -69,10 +77,13 @@ final class SettingsEditor {
         return size
     }
 
-    func update(from terminal: TerminalPreferences) {
-        original = terminal
-        draft = terminal
-        fontSize = terminal.fontSize.formatted(sizeFormat)
+    func update() {
+        original = store.terminal
+        draft = original
+        fontSize = original.fontSize.formatted(sizeFormat)
+        originalScratch = store.scratch
+        scratchEnabled = originalScratch.enabled
+        scratchShortcut = originalScratch.shortcut.description
         editError = nil
     }
 }
@@ -89,6 +100,13 @@ struct SettingsView: View {
                     TextField("Size (pt)", text: $editor.fontSize)
                     Toggle("Ligatures", isOn: $editor.draft.ligatures)
                 }
+                Section("Scratch Terminal") {
+                    Toggle("Enable global shortcut", isOn: $editor.scratchEnabled)
+                    TextField("Shortcut", text: $editor.scratchShortcut)
+                    Text("Use two or more modifiers, for example control+option+shift+space.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Section("Colors") {
                     ForEach(TerminalPreferences.colors, id: \.key) { color in
                         ColorPicker(color.label, selection: colorBinding(for: color.value), supportsOpacity: false)
@@ -97,7 +115,7 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
 
-            if let error = editor.store.fileError ?? editor.editError {
+            if let error = editor.store.fileError ?? editor.editError ?? editor.store.scratchShortcutError {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -113,13 +131,12 @@ struct SettingsView: View {
                 Spacer()
                 Button("Apply", action: editor.apply)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!editor.hasChanges || editor.store.fileError != nil)
+                    .disabled(editor.store.fileError != nil || (!editor.hasChanges && editor.store.scratchShortcutError == nil))
             }
             .padding()
         }
-        .onChange(of: editor.store.terminal) { _, terminal in
-            editor.update(from: terminal)
-        }
+        .onChange(of: editor.store.terminal) { editor.update() }
+        .onChange(of: editor.store.scratch) { editor.update() }
     }
 
     private func colorBinding(for path: WritableKeyPath<TerminalPreferences, String>) -> Binding<Color> {
