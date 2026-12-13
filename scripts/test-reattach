@@ -1,0 +1,270 @@
+#!/usr/bin/python3
+"""Exercise session reattachment with disposable jobs in the packaged macOS app."""
+
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import tempfile
+import time
+import uuid
+
+
+def wait_for(check, description, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = check()
+        if value:
+            return value
+        time.sleep(0.025)
+    raise RuntimeError(f"Timed out waiting for {description}")
+
+
+def executable(name):
+    result = shutil.which(name)
+    if not result:
+        raise RuntimeError(f"Put {name} on PATH before running this test")
+    return result
+
+
+class ReattachTest:
+    def __init__(self, app, scratch):
+        self.app = app
+        self.scratch = scratch
+        self.tmux = executable("tmux")
+        self.nvim = executable("nvim")
+        self.socket = scratch / "host/s"
+        self.gui = None
+        self.session = None
+
+    def host(self, *args, check=True):
+        return subprocess.run(
+            [self.tmux, "-S", self.socket, "-f", "/dev/null", *args],
+            env={key: value for key, value in os.environ.items() if key not in ("TMUX", "TMUX_PANE")},
+            text=True, capture_output=True, check=check, timeout=5,
+        ).stdout.strip()
+
+    def launch(self):
+        environment = dict(os.environ, SHELL="/bin/zsh", ZDOTDIR=str(self.scratch), HISTFILE="/dev/null",
+                           SMOOSH_CONFIG_FILE=str(self.scratch / "config.toml"),
+                           SMOOSH_SESSION_DIRECTORY=str(self.socket.parent))
+        # Dock and Finder launches omit Homebrew's directories from PATH.
+        environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        if Path(self.tmux).parent not in (Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path("/usr/bin")):
+            environment["PATH"] = f"{Path(self.tmux).parent}:{environment['PATH']}"
+        self.gui = subprocess.Popen([self.app], env=environment)
+
+        def client():
+            if self.gui.poll() is not None:
+                raise RuntimeError(f"Smoosh exited with status {self.gui.returncode}")
+            return self.host("list-clients", "-F", "#{client_pid} #{session_name}", check=False)
+
+        client_pid, self.session = wait_for(client, "AppKit's tmux client").split()
+        # Only the launched AppKit process may be the source of the attached client.
+        pid = int(client_pid)
+        while pid > 1 and pid != self.gui.pid:
+            pid = int(subprocess.check_output(["/bin/ps", "-o", "ppid=", "-p", str(pid)], text=True))
+        assert pid == self.gui.pid
+
+    def terminate_gui(self):
+        if self.gui and self.gui.poll() is None:
+            self.gui.kill()
+            self.gui.wait(timeout=5)
+        wait_for(lambda: not self.host("list-clients", check=False), "client detach")
+
+    def quit_gui(self):
+        subprocess.run(
+            ["/usr/bin/swift", "-", str(self.gui.pid), str(self.app)], text=True,
+            input="""import AppKit
+
+guard CommandLine.arguments.count == 3,
+      let pid = pid_t(CommandLine.arguments[1]),
+      let fixture = NSRunningApplication(processIdentifier: pid),
+      fixture.executableURL?.resolvingSymlinksInPath().path == CommandLine.arguments[2],
+      fixture.terminate() else {
+    print("Unable to request quit for the disposable Smoosh process")
+    exit(1)
+}
+""",
+            timeout=20, check=True,
+        )
+        assert self.gui.wait(timeout=5) == 0
+        wait_for(lambda: not self.host("list-clients", check=False), "client detach on quit")
+
+    def pane(self, fields):
+        return self.host("display-message", "-p", "-t", f"={self.session}:", fields)
+
+    def capture(self):
+        return self.host("capture-pane", "-p", "-S", "-", "-t", f"={self.session}:")
+
+    def type(self, line):
+        self.host("send-keys", "-l", "-t", f"={self.session}:", "--", line)
+
+    def enter(self, line):
+        self.type(line)
+        self.host("send-keys", "-t", f"={self.session}:", "Enter")
+
+    def check_nested_tmux(self):
+        nested_directory = self.scratch / "nested"
+        nested_directory.mkdir(mode=0o700)
+        socket = nested_directory / f"tmux-{os.getuid()}" / "default"
+
+        def nested(*args):
+            return subprocess.run([self.tmux, "-S", socket, *args], text=True, capture_output=True, timeout=5).stdout.strip()
+
+        self.enter(f'test -z "${{TMUX-}}${{TMUX_PANE-}}" && TMUX_TMPDIR={shlex.quote(str(nested_directory))} '
+                   + shlex.join([self.tmux, "-f", "/dev/null", "new-session", "-s", "nested", "--", "/bin/zsh", "-f"]))
+        try:
+            wait_for(lambda: nested("list-clients", "-F", "#{session_name}") == "nested", "nested tmux attachment")
+            self.host("send-keys", "-t", f"={self.session}:", "C-b", "d")
+            wait_for(lambda: not nested("list-clients"), "nested tmux detach key")
+            assert nested("list-sessions", "-F", "#{session_name}") == "nested"
+            assert "nested" not in self.host("list-sessions", "-F", "#{session_name}")
+            print("A separate tmux uses its own socket and Ctrl+B prefix inside Smoosh")
+        finally:
+            nested("kill-server")
+
+    def run(self):
+        # No shell history or personal editor configuration is used by this fixture.
+        (self.scratch / ".zshrc").write_text(
+            'unset HISTFILE\nunsetopt PROMPT_SP\nprint -r -- smoosh-shell-ready\n'
+        )
+        run_id = uuid.uuid4().hex
+        counter_file = self.scratch / "counter.py"
+        counter_file.write_text(
+            "import os, select, sys, termios, tty\n"
+            "fd = sys.stdin.fileno()\n"
+            "state = termios.tcgetattr(fd)\n"
+            "tty.setcbreak(fd)\n"
+            "try:\n"
+            "    for count in range(1000):\n"
+            f"        print(f'{run_id} {{os.getpid()}} {{count}}', flush=True)\n"
+            "        if select.select([fd], [], [], 0.06)[0]:\n"
+            "            key = os.read(fd, 1)\n"
+            "            print(f'counter-input {key.decode()}', flush=True)\n"
+            "            if key == b'q':\n"
+            "                break\n"
+            "finally:\n"
+            "    termios.tcsetattr(fd, termios.TCSADRAIN, state)\n"
+        )
+        self.launch()
+        wait_for(lambda: "smoosh-shell-ready" in self.capture(), "shell prompt")
+        initial = self.session
+        shell_pid, shell_tty = self.pane("#{pane_pid} #{pane_tty}").split()
+        side_effect = self.scratch / "side-effect"
+        self.enter(f"printf x >> {shlex.quote(str(side_effect))}; /usr/bin/python3 {shlex.quote(str(counter_file))}")
+
+        def samples():
+            return [(int(pid), int(count)) for pid, count in re.findall(rf"^{run_id} (\d+) (\d+)$", self.capture(), re.M)]
+
+        before = wait_for(samples, "first counter output")[-1]
+        self.terminate_gui()
+        at_crash = samples()[-1]
+        detached = wait_for(lambda: [entry for entry in samples() if entry[1] > at_crash[1] + 4],
+                            "counter output during GUI loss")[-1]
+        self.launch()
+        assert self.session == initial
+        assert self.pane("#{pane_pid} #{pane_tty}").split() == [shell_pid, shell_tty]
+        assert before[0] == detached[0]
+        assert detached in samples()
+        self.quit_gui()
+        at_quit = samples()[-1]
+        while_quit = wait_for(lambda: [entry for entry in samples() if entry[1] > at_quit[1] + 4],
+                              "counter output after normal GUI quit")[-1]
+        assert while_quit[0] == before[0]
+        self.launch()
+        assert self.session == initial
+        assert self.pane("#{pane_pid} #{pane_tty}").split() == [shell_pid, shell_tty]
+        self.type("q")
+        wait_for(lambda: "counter-input q" in self.capture(), "counter accepting fresh input")
+        print(f"Reattached shell {shell_pid} on {shell_tty}, counter {before[0]} advanced {before[1]} → {detached[1]} → {while_quit[1]} through crash and quit")
+        self.check_nested_tmux()
+
+        vimscript = self.scratch / "editor.vim"
+        vimstate = self.scratch / "editor-state"
+        lines = [f"unsaved editor {run_id}", "keep this cursor position"]
+        vimscript.write_text(
+            f"call setline(1, {json.dumps(lines)})\n"
+            "call cursor(2, 7)\n"
+            "nnoremap <silent> X :call writefile([string(getpid()), string(line('.')), string(col('.'))] + "
+            f"getline(1, '$'), '{vimstate}')<CR>\n"
+        )
+        self.enter(shlex.join([self.nvim, "-u", "NONE", "-i", "NONE", "-n", "-S", str(vimscript)]))
+        wait_for(lambda: lines[0] in self.capture(), "unsaved editor text")
+        self.type("X")
+        editor_state = wait_for(lambda: vimstate.read_text() if vimstate.exists() else None, "initial editor state")
+        assert editor_state.splitlines()[1:] == ["2", "7", *lines]
+        vimstate.unlink()
+        columns, rows, cursor_x, cursor_y = self.pane("#{pane_width} #{pane_height} #{cursor_x} #{cursor_y}").split()
+        self.terminate_gui()
+        self.launch()
+        assert self.session == initial
+        assert self.pane("#{pane_width} #{pane_height} #{cursor_x} #{cursor_y}").split() == [columns, rows, cursor_x, cursor_y]
+        assert lines[0] in self.capture()
+        self.type("X")
+        assert wait_for(lambda: vimstate.read_text() if vimstate.exists() else None, "reattached editor state") == editor_state
+        assert lines[0] in self.capture()
+        print(f"Reattached Neovim {editor_state.splitlines()[0]} with its unsaved buffer, cursor and {columns}×{rows} grid")
+
+        self.terminate_gui()
+        self.host("kill-server")
+        self.host("new-session", "-d", "-s", f"{initial}-decoy", "--", "/bin/zsh", "-f")
+        self.launch()
+        assert self.session not in (initial, f"{initial}-decoy")
+        self.enter("echo replacement-shell-ready")
+        wait_for(lambda: "\nreplacement-shell-ready" in self.capture(), "replacement shell")
+        assert side_effect.read_text() == "x"
+        assert self.host("has-session", "-t", f"={initial}-decoy") == ""
+        for path in self.socket.parent.iterdir():
+            if path.is_file():
+                assert path.name in ("lock", "default-session")
+                assert run_id.encode() not in path.read_bytes()
+        print("Recovered from host loss with a fresh identity, no stale attachment and no command replay")
+
+        self.enter("exit 7")
+        assert self.gui.wait(timeout=5) == 0
+        assert self.session not in self.host("list-sessions", "-F", "#{session_name}").splitlines()
+        assert self.host("has-session", "-t", f"={initial}-decoy") == ""
+        print("Exiting the hosted shell closes the app and leaves other host sessions running")
+
+
+def main():
+    app = Path(__file__).resolve().parents[1] / ".build/Smoosh.app/Contents/MacOS/Smoosh"
+    if not app.is_file():
+        raise RuntimeError("Run scripts/build-app before testing reattachment")
+    with tempfile.TemporaryDirectory(prefix="smoosh-test-", dir="/private/tmp") as temp:
+        test = ReattachTest(app, Path(temp))
+        try:
+            test.run()
+        finally:
+            test.terminate_gui()
+            test.host("kill-server", check=False)
+        check_fallback(app, Path(temp))
+
+
+def check_fallback(app, scratch):
+    unavailable = scratch / "unavailable"
+    unavailable.mkdir(mode=0o755)
+    unavailable.chmod(0o755)
+    marker = scratch / "fallback-tty"
+    (scratch / ".zshrc").write_text(f'[[ -t 0 ]] && print -r -- "$TTY" > {shlex.quote(str(marker))}\n')
+    environment = dict(os.environ, SHELL="/bin/zsh", ZDOTDIR=str(scratch), HISTFILE="/dev/null",
+                       SMOOSH_CONFIG_FILE=str(scratch / "config.toml"),
+                       SMOOSH_SESSION_DIRECTORY=str(unavailable))
+    gui = subprocess.Popen([app], env=environment, stderr=subprocess.PIPE, text=True)
+    try:
+        tty = wait_for(lambda: marker.read_text() if marker.exists() else None, "fallback shell")
+        assert tty.startswith("/dev/ttys")
+        assert not (unavailable / "s").exists()
+    finally:
+        gui.terminate()
+        _, diagnostics = gui.communicate(timeout=5)
+    assert "terminal session directory must be private" in diagnostics
+    print("The app opens a direct shell when its persistent host is unavailable")
+
+
+if __name__ == "__main__":
+    main()

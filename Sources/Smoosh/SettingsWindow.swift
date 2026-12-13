@@ -31,25 +31,26 @@ final class SettingsEditor {
     private(set) var editError: String?
     var draft: TerminalPreferences
     var fontSize: String
+    private let sizeFormat: FloatingPointFormatStyle<Double>
 
-    init(store: SettingsStore) {
+    init(store: SettingsStore, locale: Locale = .current) {
         self.store = store
+        sizeFormat = .number.locale(locale)
         original = store.terminal
         draft = store.terminal
-        fontSize = store.terminal.fontSize.formatted()
+        fontSize = store.terminal.fontSize.formatted(sizeFormat)
     }
 
     var hasChanges: Bool {
-        draft != original || fontSize != original.fontSize.formatted()
+        draft != original || fontSize != original.fontSize.formatted(sizeFormat)
     }
 
     func apply() {
         do {
-            guard let size = try? FloatingPointFormatStyle<Double>.number.parseStrategy.parse(fontSize) else {
-                throw PreferencesIssue("Enter a font size from 6 to 72 points.")
-            }
             var next = draft
-            next.fontSize = size
+            next.fontSize = fontSize == original.fontSize.formatted(sizeFormat)
+                ? original.fontSize
+                : try parsedFontSize()
             try store.save(next, replacing: original)
             update(from: store.terminal)
         } catch {
@@ -57,10 +58,21 @@ final class SettingsEditor {
         }
     }
 
+    private func parsedFontSize() throws -> Double {
+        let input = fontSize.trimmingCharacters(in: .whitespacesAndNewlines)
+        let separator = NSRegularExpression.escapedPattern(for: sizeFormat.locale.decimalSeparator ?? ".")
+        let pattern = #"\A\p{Nd}+(?:\#(separator)\p{Nd}+)?\z"#
+        guard input.range(of: pattern, options: .regularExpression) != nil,
+              let size = try? sizeFormat.parseStrategy.parse(input) else {
+            throw PreferencesIssue("Enter a font size from 6 to 72 points.")
+        }
+        return size
+    }
+
     func update(from terminal: TerminalPreferences) {
         original = terminal
         draft = terminal
-        fontSize = terminal.fontSize.formatted()
+        fontSize = terminal.fontSize.formatted(sizeFormat)
         editError = nil
     }
 }

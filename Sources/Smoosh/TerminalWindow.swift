@@ -2,21 +2,50 @@ import AppKit
 import GhosttyTerminal
 
 @MainActor
-final class TerminalWindow: NSWindowController, TerminalSurfaceCloseDelegate, TerminalSurfaceClipboardConfirmationDelegate {
+final class TerminalWindow: NSWindowController, NSWindowDelegate, TerminalSurfaceCloseDelegate,
+    TerminalSurfaceClipboardConfirmationDelegate, TerminalSurfaceLifecycleDelegate {
     let terminal: TerminalView
+    private(set) weak var terminalSurface: TerminalSurface?
+    private var sessionWatch: Task<Void, Never>?
 
-    init(options: TerminalSurfaceOptions = TerminalSurfaceOptions(
-        workingDirectory: FileManager.default.homeDirectoryForCurrentUser.path
-    ), terminalController: TerminalController = TerminalPreferences.makeController()) {
+    convenience init(terminalController: TerminalController) {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let hosted: HostedTerminal
+        do {
+            hosted = try TerminalSessionHost.local().openDefault(workingDirectory: home)
+        } catch {
+            self.init(options: TerminalSurfaceOptions(workingDirectory: home), terminalController: terminalController)
+            showSessionStatus("Session persistence unavailable")
+            NSLog("Smoosh: %@", error.localizedDescription)
+            return
+        }
+        self.init(hostedTerminal: hosted, terminalController: terminalController)
+    }
+
+    convenience init(hostedTerminal: HostedTerminal, terminalController: TerminalController = TerminalPreferences.makeController()) {
+        self.init(options: hostedTerminal.options, terminalController: terminalController)
+        watchSession(hostedTerminal)
+        if hostedTerminal.replacedMissingSession {
+            showSessionStatus("Previous session ended · New shell")
+        }
+    }
+
+    private func showSessionStatus(_ status: String) {
+        window?.title = status
+        window?.titleVisibility = .visible
+    }
+
+    init(options: TerminalSurfaceOptions, terminalController: TerminalController = TerminalPreferences.makeController()) {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        terminal = TerminalView(frame: .zero)
+        terminal = TerminalInputView(frame: .zero)
         super.init(window: window)
 
+        window.delegate = self
         window.title = "Smoosh"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
@@ -42,6 +71,39 @@ final class TerminalWindow: NSWindowController, TerminalSurfaceCloseDelegate, Te
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("Smoosh windows are created in code")
+    }
+
+    deinit {
+        sessionWatch?.cancel()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        sessionWatch?.cancel()
+    }
+
+    private func watchSession(_ hosted: HostedTerminal) {
+        // Ghostty holds surfaces opened with an explicit command after the
+        // client exits. The exact host session determines when the shell ends.
+        sessionWatch = Task.detached(priority: .background) { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+                if (try? hosted.host.contains(hosted.reference)) == false {
+                    await MainActor.run {
+                        if !Task.isCancelled { self?.window?.close() }
+                    }
+                    return
+                }
+            }
+        }
+    }
+
+    func terminalDidAttachSurface(_ surface: TerminalSurface) {
+        terminalSurface = surface
+    }
+
+    func terminalDidDetachSurface() {
+        terminalSurface = nil
     }
 
     func terminalDidClose(processAlive: Bool) {

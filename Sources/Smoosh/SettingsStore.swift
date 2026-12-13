@@ -55,7 +55,7 @@ final class SettingsStore {
         let next = try proposed.validated()
         guard next != terminal, let lastRead else { return }
         let root = try readDocument(lastRead)
-        let data = try Self.contents(of: next, in: root)
+        let data = try updatedContents(from: lastRead, root: root, next: next)
         try apply(next)
         do {
             let target = url.resolvingSymlinksInPath()
@@ -97,7 +97,7 @@ final class SettingsStore {
             return try Data(contentsOf: url)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile && createIfMissing {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let data = try Self.contents(of: TerminalPreferences(), in: [:])
+            let data = try Self.defaultContents()
             do {
                 try data.write(to: url, options: .withoutOverwriting)
                 return data
@@ -162,20 +162,139 @@ final class SettingsStore {
         return table
     }
 
-    private static func contents(of settings: TerminalPreferences, in original: Table) throws -> Data {
-        var root = original
-        var terminal = try table("terminal", in: root, path: "terminal") ?? [:]
-        var colors = try table("colors", in: terminal, path: "terminal.colors") ?? [:]
-        terminal["font-family"] = .string(settings.fontFamily)
-        terminal["font-size"] = .float(settings.fontSize)
-        terminal["ligatures"] = .boolean(settings.ligatures)
+    private func updatedContents(from data: Data, root: Table, next: TerminalPreferences) throws -> Data {
+        var source = SettingsSource(data: data, root: root)
+        if next.fontFamily != terminal.fontFamily {
+            try source.set("font-family", in: .terminal, to: .string(next.fontFamily))
+        }
+        if next.fontSize != terminal.fontSize {
+            try source.set("font-size", in: .terminal, to: .float(next.fontSize))
+        }
+        if next.ligatures != terminal.ligatures {
+            try source.set("ligatures", in: .terminal, to: .boolean(next.ligatures))
+        }
+        for color in TerminalPreferences.colors where next[keyPath: color.value] != terminal[keyPath: color.value] {
+            try source.set(color.key, in: .colors, to: .string(next[keyPath: color.value]))
+        }
+        let updated = Data(source.text.utf8)
+        guard let decoded = try? readDocument(updated), try Self.preferences(in: decoded).validated() == next else {
+            throw SettingsSource.unsupportedLayout
+        }
+        return updated
+    }
+
+    private static func defaultContents() throws -> Data {
+        let settings = TerminalPreferences()
+        var colors: Table = [:]
         for color in TerminalPreferences.colors {
             colors[color.key] = .string(settings[keyPath: color.value])
         }
-        terminal["colors"] = .table(colors)
-        root["terminal"] = .table(terminal)
+        let root: Table = [
+            "terminal": .table([
+                "font-family": .string(settings.fontFamily),
+                "font-size": .float(settings.fontSize),
+                "ligatures": .boolean(settings.ligatures),
+                "colors": .table(colors),
+            ]),
+        ]
         let encoder = TOMLEncoder()
         encoder.outputFormatting = .sortedKeys
         return try encoder.encode(root)
+    }
+}
+
+private struct SettingsSource {
+    typealias Table = [String: TOMLValue]
+
+    enum Section: String {
+        case terminal
+        case colors = "terminal.colors"
+
+        func table(in root: Table) -> Table? {
+            guard case .table(let terminal) = root["terminal"] else { return nil }
+            if self == .terminal { return terminal }
+            guard case .table(let colors) = terminal["colors"] else { return nil }
+            return colors
+        }
+    }
+
+    static var unsupportedLayout: PreferencesIssue {
+        PreferencesIssue("Edit this setting in TOML or move it to its own line under [terminal] or [terminal.colors] before applying in the panel.")
+    }
+
+    private(set) var text: String
+    private let root: Table
+    private let newline: String
+
+    init(data: Data, root: Table) {
+        text = String(decoding: data, as: UTF8.self)
+        self.root = root
+        newline = text.contains("\r\n") ? "\r\n" : "\n"
+    }
+
+    mutating func set(_ key: String, in section: Section, to value: TOMLValue) throws {
+        let assignment = try TOMLEncoder().encodeToString([key: value]).trimmingCharacters(in: .newlines)
+        if section.table(in: root)?[key] != nil {
+            guard let storedValue = valueRange(for: key, in: section),
+                  let equals = assignment.firstIndex(of: "=") else {
+                throw Self.unsupportedLayout
+            }
+            let renderedValue = assignment[assignment.index(after: equals)...].drop(while: { $0 == " " })
+            text.replaceSubrange(storedValue, with: renderedValue)
+        } else if let end = headerEnd(in: section) {
+            let separator = text[..<end].utf8.last == 10 ? "" : newline
+            text.insert(contentsOf: separator + assignment + newline, at: end)
+        } else {
+            guard section.table(in: root) == nil else { throw Self.unsupportedLayout }
+            if !text.isEmpty {
+                if text.utf8.last != 10 { text += newline }
+                text += newline
+            }
+            text += "[\(section.rawValue)]" + newline + assignment + newline
+        }
+    }
+
+    private func valueRange(for key: String, in section: Section) -> Range<String.Index>? {
+        let name = Self.keyPattern(key)
+        let value = #""(?:[^"\\\r\n]|\\[^\r\n])*"|'[^'\r\n]*'|[^"'# \t\r\n]+"#
+        let pattern = #"(?:\A|(?<=\n))[ \t]*\#(name)[ \t]*=[ \t]*(\#(value))[ \t]*(?:#[^\r\n]*)?(?=\r?\n|\z)"#
+        for match in matches(pattern) {
+            if let line = Range(match.range, in: text), isInSection(section, at: line.lowerBound) {
+                return Range(match.range(at: 1), in: text)
+            }
+        }
+        return nil
+    }
+
+    private func headerEnd(in section: Section) -> String.Index? {
+        let name = section.rawValue.split(separator: ".").map { Self.keyPattern(String($0)) }
+            .joined(separator: #"[ \t]*\.[ \t]*"#)
+        let pattern = #"(?:\A|(?<=\n))[ \t]*\[[ \t]*\#(name)[ \t]*\][ \t]*(?:#[^\r\n]*)?(?:\r?\n|\z)"#
+        for match in matches(pattern) {
+            if let line = Range(match.range, in: text), isInSection(section, at: line.upperBound) {
+                return line.upperBound
+            }
+        }
+        return nil
+    }
+
+    private func matches(_ pattern: String) -> [NSTextCheckingResult] {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        return regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
+    }
+
+    private static func keyPattern(_ key: String) -> String {
+        #"(?:\#(key)|"\#(key)"|'\#(key)')"#
+    }
+
+    private func isInSection(_ section: Section, at index: String.Index) -> Bool {
+        // A lookalike line inside a multiline value leaves the prefix incomplete.
+        // A temporary key lets the TOML decoder identify the actual enclosing table.
+        let marker = "smoosh-edit-check-\(UUID().uuidString)"
+        var prefix = String(text[..<index])
+        if !prefix.isEmpty && prefix.utf8.last != 10 { prefix += newline }
+        prefix += "\(marker) = true"
+        guard let probed = try? TOMLDecoder().decode(Table.self, from: prefix) else { return false }
+        return section.table(in: probed)?[marker] == .boolean(true)
     }
 }

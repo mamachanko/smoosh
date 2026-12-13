@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import shutil
 from pathlib import Path
 import statistics
 import subprocess
@@ -17,9 +18,10 @@ def measure(executable):
         (scratch / ".zshrc").write_text(
             '[[ -t 0 && -t 1 ]] && print -r -- "$TTY" > "$ZDOTDIR/ready"\n'
         )
+        host = scratch / "host"
         environment = dict(
             os.environ, SHELL="/bin/zsh", ZDOTDIR=str(scratch), HISTFILE="/dev/null",
-            SMOOSH_CONFIG_FILE=str(scratch / "config.toml"),
+            SMOOSH_CONFIG_FILE=str(scratch / "config.toml"), SMOOSH_SESSION_DIRECTORY=str(host),
         )
         with (scratch / "startup.log").open("w+") as log:
             started = time.monotonic()
@@ -39,6 +41,9 @@ def measure(executable):
                     except subprocess.TimeoutExpired:
                         app.kill()
                         app.wait()
+                tmux = shutil.which("tmux") or "/opt/homebrew/bin/tmux"
+                if (host / "s").exists():
+                    subprocess.run([tmux, "-S", host / "s", "kill-server"], check=True, timeout=3)
 
 
 def main():
