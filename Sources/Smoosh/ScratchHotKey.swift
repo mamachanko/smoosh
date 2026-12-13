@@ -91,6 +91,16 @@ final class ScratchHotKey {
         let unavailable = "\(shortcut.description) is unavailable. Choose a different global shortcut."
         guard !shortcut.isReservedBySystem, let target = GetApplicationEventTarget() else { return unavailable }
 
+        // Carbon accepts shared registrations even when an exclusive owner blocks delivery.
+        // Release the probe immediately, before installing a handler or registering for delivery.
+        var probe: EventHotKeyRef?
+        let probed = RegisterEventHotKey(
+            shortcut.keyCode, shortcut.modifiers, EventHotKeyID(signature: Self.signature, id: 0),
+            target, OptionBits(kEventHotKeyExclusive), &probe
+        )
+        guard probed == noErr, let probe else { return unavailable }
+        guard UnregisterEventHotKey(probe) == noErr else { return unavailable }
+
         identifier &+= 1
         let id = EventHotKeyID(signature: Self.signature, id: identifier)
         let events = [
@@ -115,7 +125,7 @@ final class ScratchHotKey {
         guard installed == noErr else { return unavailable }
 
         let registered = RegisterEventHotKey(
-            shortcut.keyCode, shortcut.modifiers, id, target, OptionBits(kEventHotKeyExclusive), &registration
+            shortcut.keyCode, shortcut.modifiers, id, target, OptionBits(kEventHotKeyNoOptions), &registration
         )
         guard registered == noErr else {
             unregister()

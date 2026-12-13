@@ -47,7 +47,10 @@ final class SmooshApplication: NSObject, NSApplicationDelegate {
     }
 
     private func showTerminal() {
-        let terminal = TerminalWindow(terminalController: terminalController)
+        let terminal = TerminalWindow(
+            terminalController: terminalController,
+            directShell: CommandLine.arguments.dropFirst().contains("--direct")
+        )
         self.terminal = terminal
         terminal.showWindow(nil)
     }
