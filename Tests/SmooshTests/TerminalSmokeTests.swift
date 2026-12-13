@@ -9,7 +9,10 @@ struct TerminalSmokeTests {
     // pinned Ghostty can block when tearing down a command surface in-process.
     private static var retiredHostedWindows: [TerminalWindow] = []
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["SMOOSH_TEST_HOSTED"] != "1"))
+    @Test(.enabled(if:
+        ProcessInfo.processInfo.environment["SMOOSH_TEST_HOSTED"] != "1"
+            && ProcessInfo.processInfo.environment["SMOOSH_TEST_SCENARIO"] != "unicode"
+    ))
     func interactiveShell() throws {
         let local = FileManager.default
         let scratch = local.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -119,7 +122,10 @@ struct TerminalSmokeTests {
         try checkWindowControls(window)
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["SMOOSH_TEST_HOSTED"] == "1"))
+    @Test(.enabled(if:
+        ProcessInfo.processInfo.environment["SMOOSH_TEST_HOSTED"] == "1"
+            && ProcessInfo.processInfo.environment["SMOOSH_TEST_SCENARIO"] != "unicode"
+    ))
     func hostedEditorReattachesAndReceivesKeysAndResize() async throws {
         let local = FileManager.default
         let scratch = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
