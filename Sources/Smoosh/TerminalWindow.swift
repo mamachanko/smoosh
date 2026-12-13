@@ -87,6 +87,13 @@ final class TerminalWindow: NSWindowController, NSWindowDelegate, TerminalSurfac
 
     func windowWillClose(_ notification: Notification) {
         sessionWatch?.cancel()
+        terminal.delegate = nil
+        // Ghostty can initiate this close from its own surface callback. Free
+        // the surface after that callback returns. Hosted sessions live in
+        // tmux and survive the loss of their attachment.
+        DispatchQueue.main.async { [terminal] in
+            terminal.controller = nil
+        }
     }
 
     private func watchSession(_ hosted: HostedTerminal) {
