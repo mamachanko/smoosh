@@ -24,6 +24,7 @@ struct HostedTerminal: Sendable {
 struct TerminalSessionHost: Sendable {
     private let executable: String
     private let directory: URL
+    private let environment: [String: String]
 
     private var socket: String { directory.appendingPathComponent("s").path }
 
@@ -40,12 +41,17 @@ struct TerminalSessionHost: Sendable {
         } else {
             FileManager.default.temporaryDirectory.appendingPathComponent("smoosh", isDirectory: true)
         }
-        return try Self(executable: executable, directory: directory)
+        return try Self(executable: executable, directory: directory, environment: environment)
     }
 
-    init(executable: String, directory: URL) throws {
+    init(
+        executable: String,
+        directory: URL,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws {
         self.executable = executable
         self.directory = directory
+        self.environment = environment
 
         guard socket.utf8.count < MemoryLayout.size(ofValue: sockaddr_un().sun_path) else {
             throw HostError.socketPathTooLong
@@ -61,6 +67,14 @@ struct TerminalSessionHost: Sendable {
     }
 
     func openDefault(workingDirectory: String) throws -> HostedTerminal {
+        try openRemembered("default-session", workingDirectory: workingDirectory)
+    }
+
+    func openScratch(workingDirectory: String) throws -> HostedTerminal {
+        try openRemembered("scratch-session", workingDirectory: workingDirectory)
+    }
+
+    private func openRemembered(_ recordName: String, workingDirectory: String) throws -> HostedTerminal {
         let lock = open(directory.appendingPathComponent("lock").path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard lock >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { close(lock) }
@@ -68,14 +82,14 @@ struct TerminalSessionHost: Sendable {
             guard errno == EINTR else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         }
 
-        let referenceFile = directory.appendingPathComponent("default-session")
+        let referenceFile = directory.appendingPathComponent(recordName)
         let saved: Data?
         do {
             saved = try Data(contentsOf: referenceFile)
         } catch CocoaError.fileReadNoSuchFile {
             saved = nil
         }
-        let record = saved.flatMap { try? JSONDecoder().decode(DefaultSession.self, from: $0) }
+        let record = saved.flatMap { try? JSONDecoder().decode(RememberedSession.self, from: $0) }
         if let record, record.registered, let terminal = try attachment(for: record.reference) {
             return terminal
         }
@@ -84,7 +98,7 @@ struct TerminalSessionHost: Sendable {
         let reference = pending?.reference ?? TerminalSessionReference()
         let replacedMissingSession = pending?.replacedMissingSession ?? (saved != nil)
         if pending == nil {
-            try DefaultSession(reference: reference, registered: false, replacedMissingSession: replacedMissingSession)
+            try RememberedSession(reference: reference, registered: false, replacedMissingSession: replacedMissingSession)
                 .write(to: referenceFile)
         }
         // A crash can leave tmux finishing a pending launch after the file lock
@@ -92,17 +106,17 @@ struct TerminalSessionHost: Sendable {
         let pendingAttachment = try pending.flatMap { try attachment(for: $0.reference) }
         if pendingAttachment == nil {
             do {
-                try start(reference, workingDirectory: workingDirectory, command: [Self.loginShell, "-l"], environment: [:])
+                try start(reference, workingDirectory: workingDirectory, command: [loginShell, "-l"], environment: [:])
             } catch {
                 guard try attachment(for: reference) != nil else { throw error }
             }
         }
-        try DefaultSession(reference: reference, registered: true, replacedMissingSession: replacedMissingSession)
+        try RememberedSession(reference: reference, registered: true, replacedMissingSession: replacedMissingSession)
             .write(to: referenceFile)
         return HostedTerminal(host: self, reference: reference, replacedMissingSession: replacedMissingSession)
     }
 
-    private struct DefaultSession: Codable {
+    private struct RememberedSession: Codable {
         let reference: TerminalSessionReference
         let registered: Bool
         let replacedMissingSession: Bool
@@ -197,7 +211,7 @@ struct TerminalSessionHost: Sendable {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = ["-S", socket, "-f", "/dev/null"] + arguments
-        var environment = ProcessInfo.processInfo.environment
+        var environment = self.environment
         environment.removeValue(forKey: "TMUX")
         environment.removeValue(forKey: "TMUX_PANE")
         process.environment = environment
@@ -212,8 +226,8 @@ struct TerminalSessionHost: Sendable {
                       output: String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    private static var loginShell: String {
-        let configured = ProcessInfo.processInfo.environment["SHELL"]
+    private var loginShell: String {
+        let configured = environment["SHELL"]
             ?? getpwuid(getuid()).map { String(cString: $0.pointee.pw_shell) }
         if let configured, configured.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: configured) {
             return configured
