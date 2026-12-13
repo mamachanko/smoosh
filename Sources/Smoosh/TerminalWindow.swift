@@ -10,8 +10,13 @@ final class TerminalWindow: NSWindowController, NSWindowDelegate, TerminalSurfac
     var terminalSurface: TerminalSurface? { terminal.attachedSurface }
     private var sessionWatch: Task<Void, Never>?
 
-    convenience init(terminalController: TerminalController) {
+    convenience init(terminalController: TerminalController, directShell: Bool = false) {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if directShell {
+            self.init(options: TerminalSurfaceOptions(workingDirectory: home), terminalController: terminalController)
+            showSessionStatus("Direct Shell · Session ends with window")
+            return
+        }
         let hosted: HostedTerminal
         do {
             hosted = try TerminalSessionHost.local().openDefault(workingDirectory: home)
@@ -82,6 +87,13 @@ final class TerminalWindow: NSWindowController, NSWindowDelegate, TerminalSurfac
 
     func windowWillClose(_ notification: Notification) {
         sessionWatch?.cancel()
+        terminal.delegate = nil
+        // Ghostty can initiate this close from its own surface callback. Free
+        // the surface after that callback returns. Hosted sessions live in
+        // tmux and survive the loss of their attachment.
+        DispatchQueue.main.async { [terminal] in
+            terminal.controller = nil
+        }
     }
 
     private func watchSession(_ hosted: HostedTerminal) {

@@ -27,6 +27,7 @@ final class TerminalInteractionView: TerminalInputView {
         for key in ["super+c", "super+v", "super+f", "super+g", "super+shift+g", "super+shift+k"] {
             configuration.withCustom("keybind", "\(key)=unbind")
         }
+        configuration.withCustom("clipboard-write", "deny")
         configuration.withCustom("clipboard-paste-protection", "true")
         configuration.withCustom("clipboard-paste-bracketed-safe", "true")
         configuration.withCustom("search-background", "#61534B")

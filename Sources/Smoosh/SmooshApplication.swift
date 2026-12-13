@@ -24,7 +24,10 @@ final class SmooshApplication: NSObject, NSApplicationDelegate {
         application.windowsMenu = menu.item(withTitle: "Window")?.submenu
 
         _ = settings
-        let terminal = TerminalWindow(terminalController: terminalController)
+        let terminal = TerminalWindow(
+            terminalController: terminalController,
+            directShell: CommandLine.arguments.dropFirst().contains("--direct")
+        )
         self.terminal = terminal
         terminal.showWindow(nil)
         application.activate()

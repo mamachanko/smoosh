@@ -362,11 +362,11 @@ struct TerminalSmokeTests {
         return resized
     }
 
-    private final class TestApplicationDelegate: NSObject, NSApplicationDelegate {
+    final class TestApplicationDelegate: NSObject, NSApplicationDelegate {
         func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     }
 
-    private func executable(_ name: String) throws -> String {
+    func executable(_ name: String) throws -> String {
         try #require(
             (ProcessInfo.processInfo.environment["PATH"] ?? "")
                 .split(separator: ":")
@@ -376,7 +376,7 @@ struct TerminalSmokeTests {
         )
     }
 
-    private func withHostedWindow<Value>(
+    func withHostedWindow<Value>(
         _ hosted: HostedTerminal, tmux: String, socket: String, preferences: TerminalController,
         exercise: @MainActor (TerminalWindow, NSWindow) async throws -> Value
     ) async throws -> Value {
@@ -405,7 +405,7 @@ struct TerminalSmokeTests {
         return state
     }
 
-    private func waitForSurfaceText(_ text: String, in controller: TerminalWindow) async throws {
+    func waitForSurfaceText(_ text: String, in controller: TerminalWindow) async throws {
         let terminal = controller.terminal
         let deadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < deadline {
@@ -540,7 +540,7 @@ struct TerminalSmokeTests {
         }
     }
 
-    private func quoted(_ value: String) -> String {
+    func quoted(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
@@ -559,7 +559,7 @@ struct TerminalSmokeTests {
         try sendKey("\r", keyCode: 36, to: window)
     }
 
-    private func sendKey(
+    func sendKey(
         _ characters: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags = [], to window: NSWindow
     ) throws {
         for type in [NSEvent.EventType.keyDown, .keyUp] {
@@ -573,7 +573,7 @@ struct TerminalSmokeTests {
         }
     }
 
-    private func waitForFile(_ name: String, in directory: URL) throws -> String {
+    func waitForFile(_ name: String, in directory: URL) throws -> String {
         let url = directory.appendingPathComponent(name)
         let deadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < deadline {

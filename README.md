@@ -39,6 +39,8 @@ To verify clipboard behavior in the packaged app, run `printf 'smoosh-selection\
 
 See the [international input and display checks](docs/international-input.md) for the automated Unicode scenario and the manual IME and Retina checklist.
 
+[Terminal compatibility](docs/terminal-compatibility.md) covers the Neovim, tmux, SSH and rendering regression and shows how to open a direct shell for Kitty graphics.
+
 ## Ghostty embedding
 
 SwiftPM pins `libghostty-spm` to `2.2.2026120701` (`54ceb7386c124b215b90793d21d7157bfac7e797`), which uses Ghostty `e92100b9874c33aa8a1d6b27304a19758ca42e04` plus the distributor's patch stack. SwiftPM verifies the XCFramework archive against SHA-256 `a80aeef0fe520f19d394a0cb692ec02070e7a63987d6fc3305d7bb1ca6dc97aa`. The binary archive includes its source pin, patch and notices. [SwiftPM package](https://github.com/Lakr233/libghostty-spm/tree/2.2.2026120701), [Ghostty source](https://github.com/ghostty-org/ghostty/tree/e92100b9874c33aa8a1d6b27304a19758ca42e04)
@@ -51,7 +53,7 @@ Ghostty's `.exec` backend owns its PTY and cannot adopt an existing PTY. Smoosh 
 
 The host keeps a UUID for the default session under a user-private temporary directory. Reconnects require an exact session match. If the server or session has ended, Smoosh starts a fresh shell with a fresh identity and labels the window. Only identity and synchronization files are written by this implementation. The user's shell keeps its own history policy. Once a second, the hosted window checks whether its session still exists so it can close after the shell ends.
 
-This path adds a tmux runtime dependency, a second PTY and another terminal parser. Ghostty builds its scrollback from the current attachment. The host can redraw the live screen with output produced while detached, and holds up to 10,000 lines per pane in RAM. Older detached lines are unavailable in Ghostty's native scrollback. Terminal capabilities are limited by tmux, including graphics protocols and escape sequences it does not forward. Throughput, graphics and full mouse compatibility need separate verification before release.
+This path adds a tmux runtime dependency, a second PTY and another terminal parser. Ghostty builds its scrollback from the current attachment. The host can redraw the live screen with output produced while detached, and holds up to 10,000 lines per pane in RAM. Older detached lines are unavailable in Ghostty's native scrollback. Terminal capabilities depend on the tmux host. Both modes render 24-bit colors. Kitty graphics render in direct mode.
 
 The pinned package also includes `InMemoryTerminalSession`, which connects Ghostty's full Metal surface to a host-managed PTY and can feed replay history without issuing terminal replies. That path would require a separate host process, a protocol for restoring terminal state at a consistent point and an ordered handoff to live bytes. A standalone VT library would still need those pieces and would add a separate macOS renderer and input integration. The crash probe establishes independent PTY ownership with the full Metal surface, so this milestone keeps the existing renderer. [Host-managed interface](https://github.com/Lakr233/libghostty-spm/blob/2.2.2026120701/Sources/GhosttyTerminal/InMemory/InMemoryTerminalSession.swift)
 
