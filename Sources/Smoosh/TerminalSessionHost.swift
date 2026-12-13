@@ -13,7 +13,7 @@ struct TerminalSessionReference: Codable, Equatable, Sendable {
     fileprivate var target: String { "=\(name)" }
 }
 
-struct HostedTerminal {
+struct HostedTerminal: Sendable {
     let host: TerminalSessionHost
     let reference: TerminalSessionReference
     var replacedMissingSession = false
@@ -21,7 +21,7 @@ struct HostedTerminal {
     var options: TerminalSurfaceOptions { host.surfaceOptions(for: reference) }
 }
 
-struct TerminalSessionHost {
+struct TerminalSessionHost: Sendable {
     private let executable: String
     private let directory: URL
 
@@ -123,9 +123,13 @@ struct TerminalSessionHost {
     }
 
     func attachment(for reference: TerminalSessionReference) throws -> HostedTerminal? {
+        try contains(reference) ? HostedTerminal(host: self, reference: reference) : nil
+    }
+
+    func contains(_ reference: TerminalSessionReference) throws -> Bool {
         let result = try run(["has-session", "-t", reference.target])
-        if result.status == 0 { return HostedTerminal(host: self, reference: reference) }
-        if result.sessionMissing { return nil }
+        if result.status == 0 { return true }
+        if result.sessionMissing { return false }
         throw HostError.tmuxFailed(result.output)
     }
 

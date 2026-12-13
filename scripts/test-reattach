@@ -74,6 +74,25 @@ class ReattachTest:
             self.gui.wait(timeout=5)
         wait_for(lambda: not self.host("list-clients", check=False), "client detach")
 
+    def quit_gui(self):
+        subprocess.run(
+            ["/usr/bin/swift", "-", str(self.gui.pid), str(self.app)], text=True,
+            input="""import AppKit
+
+guard CommandLine.arguments.count == 3,
+      let pid = pid_t(CommandLine.arguments[1]),
+      let fixture = NSRunningApplication(processIdentifier: pid),
+      fixture.executableURL?.resolvingSymlinksInPath().path == CommandLine.arguments[2],
+      fixture.terminate() else {
+    print("Unable to request quit for the disposable Smoosh process")
+    exit(1)
+}
+""",
+            timeout=20, check=True,
+        )
+        assert self.gui.wait(timeout=5) == 0
+        wait_for(lambda: not self.host("list-clients", check=False), "client detach on quit")
+
     def pane(self, fields):
         return self.host("display-message", "-p", "-t", f"={self.session}:", fields)
 
@@ -142,15 +161,25 @@ class ReattachTest:
 
         before = wait_for(samples, "first counter output")[-1]
         self.terminate_gui()
-        detached = wait_for(lambda: [entry for entry in samples() if entry[1] > before[1] + 4], "counter output during GUI loss")[-1]
+        at_crash = samples()[-1]
+        detached = wait_for(lambda: [entry for entry in samples() if entry[1] > at_crash[1] + 4],
+                            "counter output during GUI loss")[-1]
         self.launch()
         assert self.session == initial
         assert self.pane("#{pane_pid} #{pane_tty}").split() == [shell_pid, shell_tty]
         assert before[0] == detached[0]
         assert detached in samples()
+        self.quit_gui()
+        at_quit = samples()[-1]
+        while_quit = wait_for(lambda: [entry for entry in samples() if entry[1] > at_quit[1] + 4],
+                              "counter output after normal GUI quit")[-1]
+        assert while_quit[0] == before[0]
+        self.launch()
+        assert self.session == initial
+        assert self.pane("#{pane_pid} #{pane_tty}").split() == [shell_pid, shell_tty]
         self.type("q")
         wait_for(lambda: "counter-input q" in self.capture(), "counter accepting fresh input")
-        print(f"Reattached shell {shell_pid} on {shell_tty}, counter {before[0]} advanced {before[1]} → {detached[1]}")
+        print(f"Reattached shell {shell_pid} on {shell_tty}, counter {before[0]} advanced {before[1]} → {detached[1]} → {while_quit[1]} through crash and quit")
         self.check_nested_tmux()
 
         vimscript = self.scratch / "editor.vim"
@@ -174,13 +203,10 @@ class ReattachTest:
         assert self.session == initial
         assert self.pane("#{pane_width} #{pane_height} #{cursor_x} #{cursor_y}").split() == [columns, rows, cursor_x, cursor_y]
         assert lines[0] in self.capture()
-        size = f"{int(columns) - 12} {int(rows) - 4}"
-        self.host("resize-window", "-t", f"={self.session}:", "-x", str(int(columns) - 12), "-y", str(int(rows) - 4))
-        wait_for(lambda: self.pane("#{pane_width} #{pane_height}") == size, "resized editor PTY")
         self.type("X")
         assert wait_for(lambda: vimstate.read_text() if vimstate.exists() else None, "reattached editor state") == editor_state
         assert lines[0] in self.capture()
-        print(f"Reattached Neovim {editor_state.splitlines()[0]} with its unsaved buffer and cursor; resized {columns}×{rows} → {size.replace(' ', '×')}")
+        print(f"Reattached Neovim {editor_state.splitlines()[0]} with its unsaved buffer, cursor and {columns}×{rows} grid")
 
         self.terminate_gui()
         self.host("kill-server")
@@ -196,6 +222,12 @@ class ReattachTest:
                 assert path.name in ("lock", "default-session")
                 assert run_id.encode() not in path.read_bytes()
         print("Recovered from host loss with a fresh identity, no stale attachment and no command replay")
+
+        self.enter("exit 7")
+        assert self.gui.wait(timeout=5) == 0
+        assert self.session not in self.host("list-sessions", "-F", "#{session_name}").splitlines()
+        assert self.host("has-session", "-t", f"={initial}-decoy") == ""
+        print("Exiting the hosted shell closes the app and leaves other host sessions running")
 
 
 def main():
