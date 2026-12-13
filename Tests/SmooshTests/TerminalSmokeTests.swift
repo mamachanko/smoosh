@@ -3,6 +3,7 @@ import GhosttyTerminal
 import Testing
 @testable import Smoosh
 
+@Suite(.serialized)
 @MainActor
 struct TerminalSmokeTests {
     @Test func interactiveShell() throws {

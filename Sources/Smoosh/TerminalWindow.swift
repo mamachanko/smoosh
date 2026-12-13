@@ -4,7 +4,9 @@ import HandcraftedAssets
 
 @MainActor
 final class TerminalWindow: NSWindowController, TerminalSurfaceCloseDelegate, TerminalSurfaceClipboardConfirmationDelegate {
-    let terminal: TerminalView
+    let terminal: TerminalInteractionView
+    let pane: TerminalPane
+    var openWebLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
     init(options: TerminalSurfaceOptions = TerminalSurfaceOptions(
         workingDirectory: FileManager.default.homeDirectoryForCurrentUser.path
@@ -15,7 +17,8 @@ final class TerminalWindow: NSWindowController, TerminalSurfaceCloseDelegate, Te
             backing: .buffered,
             defer: false
         )
-        terminal = TerminalView(frame: .zero)
+        terminal = TerminalInteractionView(frame: .zero)
+        pane = TerminalPane(terminal: terminal)
         super.init(window: window)
 
         window.title = "Smoosh"
@@ -41,6 +44,7 @@ final class TerminalWindow: NSWindowController, TerminalSurfaceCloseDelegate, Te
             configuration.withCustom("shell-integration", "none")
             // Give the native Quit menu item the shortcut when the terminal has focus.
             configuration.withCustom("keybind", "super+q=unbind")
+            TerminalInteractionView.configure(&configuration)
             configuration.withWindowPaddingX(10)
             configuration.withWindowPaddingY(8)
             if let family = HandcraftedAssets.terminalFontFamily {
@@ -49,7 +53,7 @@ final class TerminalWindow: NSWindowController, TerminalSurfaceCloseDelegate, Te
         }
         window.contentView = HandcraftedFrame(
             frame: NSRect(origin: .zero, size: window.frame.size),
-            terminal: terminal
+            terminal: pane
         )
         window.initialFirstResponder = terminal
         window.makeFirstResponder(terminal)
