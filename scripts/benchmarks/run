@@ -70,35 +70,68 @@ def stop(process):
             process.wait(timeout=2)
 
 
+def capture_log(output, capture):
+    records = output.read_text(errors="replace").splitlines()
+    failure = next((line.removeprefix("unavailable ") for line in records if line.startswith("unavailable ")), None)
+    if failure is None and (status := capture.poll()) is not None:
+        failure = f"capture process exited with status {status}"
+    return records, failure
+
+
 def scroll(tools, profile, pid, window_id, control, result):
     output = profile / "frames.log"
     with output.open("w") as log:
         capture = subprocess.Popen([tools / "frames", str(pid), str(window_id)], stdout=log, stderr=log)
         try:
-            def capture_status():
-                lines = output.read_text().splitlines()
-                return next((line for line in lines if line == "ready" or line.startswith("unavailable")), None) or (
-                    f"unavailable capture process exited with status {capture.returncode}" if capture.poll() is not None else None
-                )
+            def capture_started():
+                records, failure = capture_log(output, capture)
+                if failure:
+                    return {"unavailable": failure}
+                return "ready" in records and any(line.startswith("frame ") for line in records)
 
-            status = wait_for(capture_status, "window capture availability", seconds=8)
-            if status == "ready":
+            try:
+                status = wait_for(capture_started, "first usable capture frame", seconds=8)
+            except RuntimeError as error:
+                status = {"unavailable": str(error)}
+
+            if status is True:
                 time.sleep(0.25)
+
             os.write(control, b"s")
             first, last, lines = report(result, "scroll", timeout=6)
-            if lines != 240:
-                raise RuntimeError(f"Expected 240 lines of sustained output, received {lines}.")
-            if status != "ready":
-                return {"unavailable": status}
+            if lines != 240 or last <= first:
+                raise RuntimeError(f"Invalid confirmation for the 240-line scroll: {(first, last, lines)}.")
+            if isinstance(status, dict):
+                return status
+
+            def covered_scroll():
+                records, failure = capture_log(output, capture)
+                if failure:
+                    return {"unavailable": failure}
+                samples = [
+                    (match[1], int(match[2]))
+                    for line in records
+                    if (match := re.fullmatch(r"(frame|sample) (\d+)", line))
+                ]
+                if not any(timestamp >= last for _, timestamp in samples):
+                    return None
+                if not any(timestamp <= first for _, timestamp in samples):
+                    return {"unavailable": "capture did not cover the start of the scroll workload"}
+                scroll_frames = [value for kind, value in samples if kind == "frame" and first <= value <= last]
+                return {
+                    "written_lines": lines,
+                    "changed_frames_per_second": len(scroll_frames) * 1e9 / (last - first),
+                    "changed_frame_intervals_ms": [
+                        (right - left) / 1e6 for left, right in zip(scroll_frames, scroll_frames[1:])
+                    ],
+                }
+
+            try:
+                return wait_for(covered_scroll, "capture through the end of the scroll workload", seconds=1)
+            except RuntimeError as error:
+                return {"unavailable": str(error)}
         finally:
             stop(capture)
-    arrivals = [int(value) for value in re.findall(r"^frame (\d+)$", output.read_text(), re.MULTILINE)]
-    scroll_frames = [value for value in arrivals if first <= value <= last]
-    return {
-        "written_lines": lines,
-        "changed_frames_per_second": len(scroll_frames) * 1e9 / (last - first),
-        "changed_frame_intervals_ms": [(right - left) / 1e6 for left, right in zip(scroll_frames, scroll_frames[1:])],
-    }
 
 
 def host_processes(socket, tmux, require_client=False):
@@ -120,25 +153,44 @@ def host_processes(socket, tmux, require_client=False):
 
 def key_samples(tools, label, pid, descriptors):
     control, result, app_keys, app_times = descriptors
-    if label == "Ghostty" and subprocess.run([tools / "events", "key-access"], timeout=2).returncode != 0:
-        return {"mode": "unavailable: macOS event-posting access", "samples_ms": [], "failed": 0}
     mode = "AppKit sendEvent" if label == "Smoosh" else "PID-scoped Quartz event post"
     samples = []
-    failed = 0
+    measurement = {"mode": mode, "samples_ms": samples, "failed": 0}
+    if label == "Ghostty" and subprocess.run([tools / "events", "key-access"], timeout=2).returncode != 0:
+        return {**measurement, "unavailable": "macOS event-posting access"}
+
+    if label == "Smoosh":
+        def key_window_ready():
+            os.write(app_keys, b"r")
+            reply = read_message(app_times, timeout=1)
+            if not reply:
+                raise RuntimeError("AppKit event probe did not respond.")
+            return reply == ["ready"]
+
+        try:
+            wait_for(key_window_ready, "an owned AppKit key window", seconds=2)
+        except RuntimeError as error:
+            return {**measurement, "unavailable": str(error)}
+
     for _ in range(KEY_COUNT):
         os.write(control, b"k")
         if label == "Smoosh":
             os.write(app_keys, b"k")
             reply = read_message(app_times, timeout=1)
-            posted = int(reply[0]) if reply else 0
+            delivered, = report(result, "key", timeout=2)
+            if not reply:
+                return {**measurement, "unavailable": "AppKit event probe did not respond"}
+            if reply == ["unavailable"]:
+                return {**measurement, "unavailable": "owned AppKit key window lost focus"}
+            posted = int(reply[0])
         else:
             posted = int(command(tools / "events", "key", str(pid)))
-        delivered, = report(result, "key", timeout=2)
+            delivered, = report(result, "key", timeout=2)
         if posted > 0 and delivered >= posted:
             samples.append((delivered - posted) / 1e6)
         else:
-            failed += 1
-    return {"mode": mode, "samples_ms": samples, "failed": failed}
+            measurement["failed"] += 1
+    return measurement
 
 
 def trial(tools, label, executable, grid, tmux):

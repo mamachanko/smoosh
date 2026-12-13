@@ -20,12 +20,16 @@ static void observeBenchmarkApplication(void) {
                     if (input < 0) return;
                     int output = open(timestamps.fileSystemRepresentation, O_WRONLY);
                     if (output < 0) { close(input); return; }
-                    for (int i = 0; i < 20; i++) {
+                    for (;;) {
                         char request;
-                        if (read(input, &request, 1) != 1 || request != 'k') break;
+                        if (read(input, &request, 1) != 1 || (request != 'r' && request != 'k')) break;
                         dispatch_sync(dispatch_get_main_queue(), ^{
                             NSWindow *window = NSApp.keyWindow;
-                            if (window == nil) { dprintf(output, "0\n"); return; }
+                            if (request == 'r') {
+                                dprintf(output, "%s\n", window == nil ? "unavailable" : "ready");
+                                return;
+                            }
+                            if (window == nil) { dprintf(output, "unavailable\n"); return; }
                             NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
                                 modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
                                 windowNumber:window.windowNumber context:nil characters:@"a"

@@ -19,7 +19,7 @@ Keep both terminals on the same display and avoid interacting with the benchmark
 | Scrolling during output | The fixture appends 240 distinct lines at 120 lines per second while following the tail. Count changes in the terminal interior of the owned window using ScreenCaptureKit. Frames are sampled in memory and only change timestamps are retained. The result is observed capture cadence, which can undercount actual presentation. History scrolling by pointer or trackpad remains a separate workload. |
 | Settled idle CPU | Wait one second after the last output and sample process CPU counters over three seconds. One fully busy core counts as 100%. When Smoosh creates a host, add CPU used by its private tmux server and attach client to the app’s CPU. |
 
-Capture uses the screen recording access already granted to the launching process. The runner reports an unavailable metric if capture or event posting is denied. A slow sampler and a missed presentation both lower observed scrolling cadence.
+Capture uses the screen recording access already granted to the launching process. The runner reports scrolling as unavailable if it cannot verify capture from the start through the end of the workload. It also reports unavailable input when the Smoosh probe has no key window or macOS denies Ghostty event posting. A slow sampler and a missed presentation both lower observed scrolling cadence.
 
 ## Reference run
 
