@@ -43,7 +43,7 @@ final class TerminalWindow: NSWindowController, NSWindowDelegate, TerminalSurfac
             backing: .buffered,
             defer: false
         )
-        terminal = TerminalView(frame: .zero)
+        terminal = TerminalInputView(frame: .zero)
         super.init(window: window)
 
         window.delegate = self

@@ -31,6 +31,8 @@ The two SwiftPM invocations each open real AppKit terminal windows and deliver l
 
 To verify clipboard behavior in the packaged app, run `printf 'smoosh-selection\n'`, drag across the printed text and press **⌘C**. Paste it at the prompt with **⌘V** and confirm the text matches. Clear the prompt with **Ctrl+C**. For resize and Neovim, run `stty size` before and after dragging the window edge, then run `nvim -u NONE -i NONE`, enter `:q`, and confirm the shell accepts another command.
 
+See the [international input and display checks](docs/international-input.md) for the automated Unicode scenario and the manual IME and Retina checklist.
+
 ## Ghostty embedding
 
 SwiftPM pins `libghostty-spm` to `2.2.2026120701` (`54ceb7386c124b215b90793d21d7157bfac7e797`), which uses Ghostty `e92100b9874c33aa8a1d6b27304a19758ca42e04` plus the distributor's patch stack. SwiftPM verifies the XCFramework archive against SHA-256 `a80aeef0fe520f19d394a0cb692ec02070e7a63987d6fc3305d7bb1ca6dc97aa`. The binary archive includes its source pin, patch and notices. [SwiftPM package](https://github.com/Lakr233/libghostty-spm/tree/2.2.2026120701), [Ghostty source](https://github.com/ghostty-org/ghostty/tree/e92100b9874c33aa8a1d6b27304a19758ca42e04)
