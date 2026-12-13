@@ -13,6 +13,12 @@ Open `Package.swift` in Xcode and run the **Smoosh** scheme on **My Mac**. To bu
 open .build/Smoosh.app
 ```
 
+## Terminal settings
+
+Press **⌘,** and choose a font family, size, ligatures and terminal colors. Select **Apply** to update the running terminal and save the changes to `~/Library/Application Support/Smoosh/config.toml`. **Reveal TOML in Finder** opens the containing folder.
+
+You can also edit the file directly. Save it as UTF-8. Missing settings use the defaults, and the settings window reports syntax or value errors while the app keeps the last working appearance. Fix the file and save it again to recover. Applying through the app preserves additional TOML keys and tables, reformats the file and removes comments. Set `SMOOSH_CONFIG_FILE` when launching Smoosh from the command line to use a separate config file.
+
 ## Smoke test
 
 Run this from a logged-in desktop session with `nvim` on `PATH`:
@@ -22,7 +28,7 @@ swift test -c release --arch arm64
 ./scripts/measure-launch
 ```
 
-The SwiftPM test opens the same AppKit terminal window with a disposable Zsh profile. It sends `NSEvent` keystrokes to the window and a drag gesture to the terminal view. It checks the real PTY, changes window size and polls the shell for its new dimensions, quits a real Neovim instance, then verifies that input typed during 50,000 lines of output reaches the shell. The smoke checks that the renderer exposes a selected region without using the system clipboard. [Test source](Tests/SmooshTests/TerminalSmokeTests.swift)
+The SwiftPM test opens the same AppKit terminal window with a disposable Zsh profile. It sends `NSEvent` keystrokes to the window and a drag gesture to the terminal view. It checks the real PTY, changes window size and polls the shell for its new dimensions, quits a real Neovim instance, then verifies that input typed during 50,000 lines of output reaches the shell. The smoke checks that the renderer exposes a selected region without using the system clipboard. It also opens Settings with **⌘,**, verifies both edit directions against the same shell and checks recovery from invalid TOML in a disposable profile. [Test source](Tests/SmooshTests/TerminalSmokeTests.swift)
 
 To verify clipboard behavior in the packaged app, run `printf 'smoosh-selection\n'`, drag across the printed text and press **⌘C**. Paste it at the prompt with **⌘V** and confirm the text matches. Clear the prompt with **Ctrl+C**. For resize and Neovim, run `stty size` before and after dragging the window edge, then run `nvim -u NONE -i NONE`, enter `:q`, and confirm the shell accepts another command.
 

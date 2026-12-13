@@ -1,6 +1,5 @@
 import AppKit
 import GhosttyTerminal
-import HandcraftedAssets
 
 @MainActor
 final class TerminalWindow: NSWindowController, TerminalSurfaceCloseDelegate, TerminalSurfaceClipboardConfirmationDelegate {
@@ -8,7 +7,7 @@ final class TerminalWindow: NSWindowController, TerminalSurfaceCloseDelegate, Te
 
     init(options: TerminalSurfaceOptions = TerminalSurfaceOptions(
         workingDirectory: FileManager.default.homeDirectoryForCurrentUser.path
-    )) {
+    ), terminalController: TerminalController = TerminalPreferences.makeController()) {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -31,22 +30,7 @@ final class TerminalWindow: NSWindowController, TerminalSurfaceCloseDelegate, Te
         terminal.setAccessibilityLabel("Terminal")
         terminal.delegate = self
         terminal.configuration = options
-        let colors = TerminalConfiguration.afterglow
-            .background("#211F1D")
-            .foreground("#F3E9D2")
-            .cursorColor("#FF7043")
-            .selectionBackground("#FF7043")
-            .selectionForeground("#211F1D")
-        terminal.controller = TerminalController(theme: TerminalTheme(light: colors, dark: colors)) { configuration in
-            configuration.withCustom("shell-integration", "none")
-            // Give the native Quit menu item the shortcut when the terminal has focus.
-            configuration.withCustom("keybind", "super+q=unbind")
-            configuration.withWindowPaddingX(10)
-            configuration.withWindowPaddingY(8)
-            if let family = HandcraftedAssets.terminalFontFamily {
-                configuration.withFontFamily(family)
-            }
-        }
+        terminal.controller = terminalController
         window.contentView = HandcraftedFrame(
             frame: NSRect(origin: .zero, size: window.frame.size),
             terminal: terminal

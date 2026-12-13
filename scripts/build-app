@@ -29,5 +29,12 @@ ghostty_kit=".build/artifacts/libghostty-spm/libghostty/GhosttyKit.xcframework"
 ditto "$ghostty_kit/macos-arm64_x86_64/Headers/Licenses" "$licenses"
 install -m 644 LICENSE "$licenses/Smoosh.txt"
 install -m 644 .build/checkouts/DisplayLink/LICENSE "$licenses/DisplayLink.txt"
+install -m 644 .build/checkouts/swift-toml/LICENSE.md "$licenses/SwiftTOML.txt"
+awk '
+    /^\/\/ MIT License$/ { found = 1 }
+    found && /^\/\/-/ { exit }
+    found { sub(/^\/\/ ?/, ""); print }
+' .build/checkouts/swift-toml/Sources/CTomlPlusPlus/toml.hpp > "$licenses/tomlplusplus.txt"
+test -s "$licenses/tomlplusplus.txt"
 codesign --force --sign - "$app"
 printf '%s\n' "$app"

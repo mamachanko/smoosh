@@ -6,12 +6,17 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [.executable(name: "Smoosh", targets: ["Smoosh"])],
     dependencies: [
+        .package(url: "https://github.com/mattt/swift-toml.git", exact: "2.3.1"),
         .package(url: "https://github.com/Lakr233/libghostty-spm.git", exact: "2.2.2026120701"),
     ],
     targets: [
         .executableTarget(
             name: "Smoosh",
-            dependencies: ["HandcraftedAssets", .product(name: "GhosttyTerminal", package: "libghostty-spm")]
+            dependencies: [
+                "HandcraftedAssets",
+                .product(name: "GhosttyTerminal", package: "libghostty-spm"),
+                .product(name: "TOML", package: "swift-toml"),
+            ]
         ),
         .target(
             name: "HandcraftedAssets",
