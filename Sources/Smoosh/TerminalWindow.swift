@@ -1,6 +1,5 @@
 import AppKit
 import GhosttyTerminal
-import HandcraftedAssets
 
 @MainActor
 final class TerminalWindow: NSWindowController, NSWindowDelegate, TerminalSurfaceCloseDelegate,
@@ -9,22 +8,22 @@ final class TerminalWindow: NSWindowController, NSWindowDelegate, TerminalSurfac
     private(set) weak var terminalSurface: TerminalSurface?
     private var sessionWatch: Task<Void, Never>?
 
-    convenience init() {
+    convenience init(terminalController: TerminalController) {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let hosted: HostedTerminal
         do {
             hosted = try TerminalSessionHost.local().openDefault(workingDirectory: home)
         } catch {
-            self.init(options: TerminalSurfaceOptions(workingDirectory: home))
+            self.init(options: TerminalSurfaceOptions(workingDirectory: home), terminalController: terminalController)
             showSessionStatus("Session persistence unavailable")
             NSLog("Smoosh: %@", error.localizedDescription)
             return
         }
-        self.init(hostedTerminal: hosted)
+        self.init(hostedTerminal: hosted, terminalController: terminalController)
     }
 
-    convenience init(hostedTerminal: HostedTerminal) {
-        self.init(options: hostedTerminal.options)
+    convenience init(hostedTerminal: HostedTerminal, terminalController: TerminalController = TerminalPreferences.makeController()) {
+        self.init(options: hostedTerminal.options, terminalController: terminalController)
         watchSession(hostedTerminal)
         if hostedTerminal.replacedMissingSession {
             showSessionStatus("Previous session ended · New shell")
@@ -36,7 +35,7 @@ final class TerminalWindow: NSWindowController, NSWindowDelegate, TerminalSurfac
         window?.titleVisibility = .visible
     }
 
-    init(options: TerminalSurfaceOptions) {
+    init(options: TerminalSurfaceOptions, terminalController: TerminalController = TerminalPreferences.makeController()) {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -60,22 +59,7 @@ final class TerminalWindow: NSWindowController, NSWindowDelegate, TerminalSurfac
         terminal.setAccessibilityLabel("Terminal")
         terminal.delegate = self
         terminal.configuration = options
-        let colors = TerminalConfiguration.afterglow
-            .background("#211F1D")
-            .foreground("#F3E9D2")
-            .cursorColor("#FF7043")
-            .selectionBackground("#FF7043")
-            .selectionForeground("#211F1D")
-        terminal.controller = TerminalController(theme: TerminalTheme(light: colors, dark: colors)) { configuration in
-            configuration.withCustom("shell-integration", "none")
-            // Give the native Quit menu item the shortcut when the terminal has focus.
-            configuration.withCustom("keybind", "super+q=unbind")
-            configuration.withWindowPaddingX(10)
-            configuration.withWindowPaddingY(8)
-            if let family = HandcraftedAssets.terminalFontFamily {
-                configuration.withFontFamily(family)
-            }
-        }
+        terminal.controller = terminalController
         window.contentView = HandcraftedFrame(
             frame: NSRect(origin: .zero, size: window.frame.size),
             terminal: terminal

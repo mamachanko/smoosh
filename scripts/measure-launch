@@ -19,8 +19,10 @@ def measure(executable):
             '[[ -t 0 && -t 1 ]] && print -r -- "$TTY" > "$ZDOTDIR/ready"\n'
         )
         host = scratch / "host"
-        environment = dict(os.environ, SHELL="/bin/zsh", ZDOTDIR=str(scratch), HISTFILE="/dev/null",
-                           SMOOSH_SESSION_DIRECTORY=str(host))
+        environment = dict(
+            os.environ, SHELL="/bin/zsh", ZDOTDIR=str(scratch), HISTFILE="/dev/null",
+            SMOOSH_CONFIG_FILE=str(scratch / "config.toml"), SMOOSH_SESSION_DIRECTORY=str(host),
+        )
         with (scratch / "startup.log").open("w+") as log:
             started = time.monotonic()
             app = subprocess.Popen([executable], env=environment, stdout=log, stderr=log)

@@ -210,7 +210,10 @@ def trial(tools, label, executable, grid, tmux):
         socket = profile / "host/s"
         app_args = [executable]
         if label == "Smoosh":
-            env.update(SMOOSH_SESSION_DIRECTORY=str(socket.parent), DYLD_INSERT_LIBRARIES=str(tools / "app-events.dylib"))
+            env.update(
+                SMOOSH_CONFIG_FILE=str(profile / "config.toml"), SMOOSH_SESSION_DIRECTORY=str(socket.parent),
+                DYLD_INSERT_LIBRARIES=str(tools / "app-events.dylib"),
+            )
         else:
             columns, rows = grid
             app_args.extend([

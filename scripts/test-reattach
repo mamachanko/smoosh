@@ -49,6 +49,7 @@ class ReattachTest:
 
     def launch(self):
         environment = dict(os.environ, SHELL="/bin/zsh", ZDOTDIR=str(self.scratch), HISTFILE="/dev/null",
+                           SMOOSH_CONFIG_FILE=str(self.scratch / "config.toml"),
                            SMOOSH_SESSION_DIRECTORY=str(self.socket.parent))
         # Dock and Finder launches omit Homebrew's directories from PATH.
         environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
@@ -251,6 +252,7 @@ def check_fallback(app, scratch):
     marker = scratch / "fallback-tty"
     (scratch / ".zshrc").write_text(f'[[ -t 0 ]] && print -r -- "$TTY" > {shlex.quote(str(marker))}\n')
     environment = dict(os.environ, SHELL="/bin/zsh", ZDOTDIR=str(scratch), HISTFILE="/dev/null",
+                       SMOOSH_CONFIG_FILE=str(scratch / "config.toml"),
                        SMOOSH_SESSION_DIRECTORY=str(unavailable))
     gui = subprocess.Popen([app], env=environment, stderr=subprocess.PIPE, text=True)
     try:

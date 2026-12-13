@@ -1,8 +1,21 @@
 import AppKit
+import GhosttyTerminal
 
 @MainActor
 final class SmooshApplication: NSObject, NSApplicationDelegate {
     private var terminal: TerminalWindow?
+    private var settingsWindow: SettingsWindow?
+    private let settingsURL: URL
+    private(set) lazy var terminalController = TerminalPreferences.makeController()
+    private lazy var settings = SettingsStore(url: settingsURL) { [weak self] preferences in
+        if let self {
+            try preferences.apply(to: self.terminalController)
+        }
+    }
+
+    init(settingsURL: URL = SettingsStore.defaultURL) {
+        self.settingsURL = settingsURL
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let application = NSApplication.shared
@@ -10,7 +23,8 @@ final class SmooshApplication: NSObject, NSApplicationDelegate {
         application.mainMenu = menu
         application.windowsMenu = menu.item(withTitle: "Window")?.submenu
 
-        let terminal = TerminalWindow()
+        _ = settings
+        let terminal = TerminalWindow(terminalController: terminalController)
         self.terminal = terminal
         terminal.showWindow(nil)
         application.activate()
@@ -20,9 +34,21 @@ final class SmooshApplication: NSObject, NSApplicationDelegate {
         true
     }
 
+    @objc func showSettings(_ sender: Any?) {
+        let controller = settingsWindow ?? SettingsWindow(store: settings)
+        settingsWindow = controller
+        controller.showWindow(sender)
+        controller.window?.makeKeyAndOrderFront(sender)
+    }
+
     func makeMenu() -> NSMenu {
         let menu = NSMenu()
         let application = NSMenu(title: "Smoosh")
+        let settings = application.addItem(
+            withTitle: "Settings…", action: #selector(showSettings(_:)), keyEquivalent: ","
+        )
+        settings.target = self
+        application.addItem(.separator())
         application.addItem(withTitle: "Quit Smoosh", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let applicationItem = NSMenuItem()
         applicationItem.submenu = application

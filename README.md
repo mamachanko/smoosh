@@ -13,6 +13,12 @@ Open `Package.swift` in Xcode and run the **Smoosh** scheme on **My Mac**. To bu
 open .build/Smoosh.app
 ```
 
+## Terminal settings
+
+Press **⌘,** and choose a font family, size, ligatures and terminal colors. Select **Apply** to update the running terminal and save the changes to `~/Library/Application Support/Smoosh/config.toml`. **Reveal TOML in Finder** opens the containing folder.
+
+You can also edit the file directly. Save it as UTF-8. Missing settings use the defaults, and the settings window reports syntax or value errors while the app keeps the last working appearance. Fix the file and save it again to recover. Applying through the app updates the changed settings and preserves other values, comments and formatting. For panel editing, put the settings on individual lines in `[terminal]` or `[terminal.colors]`. The panel reports settings it cannot edit safely, such as a font family in a multiline string. Set `SMOOSH_CONFIG_FILE` when launching Smoosh from the command line to use a separate config file.
+
 ## Smoke test
 
 Run these checks from a logged-in desktop session with `nvim` and `tmux` on `PATH`.
@@ -25,7 +31,7 @@ SMOOSH_TEST_HOSTED=1 swift test -c release --arch arm64
 ./scripts/measure-launch
 ```
 
-The two SwiftPM invocations each open real AppKit terminal windows and deliver local `NSEvent` keystrokes. The direct shell test covers a disposable PTY, selection, resize, Neovim, Command-Q routing and input during 50,000 lines of output. The hosted test delivers a fresh key to a surviving counter, finds the restored unsaved Neovim buffer in Ghostty's terminal surface, and confirms that resizing the window updates the same Neovim process with its cursor and buffer intact. [Test source](Tests/SmooshTests/TerminalSmokeTests.swift)
+The two SwiftPM invocations each open real AppKit terminal windows and deliver local `NSEvent` keystrokes. The direct shell test covers a disposable PTY, selection, resize, Neovim, Command-Q routing and input during 50,000 lines of output. The direct test also opens Settings with **⌘,**, verifies both edit directions against the same shell and checks recovery from invalid TOML in a disposable profile. The hosted test delivers a fresh key to a surviving counter, finds the restored unsaved Neovim buffer in Ghostty's terminal surface, and confirms that resizing the window updates the same Neovim process with its cursor and buffer intact. It also checks that a live font change adjusts the grid while preserving the same Neovim state. [Test source](Tests/SmooshTests/TerminalSmokeTests.swift)
 
 `test-reattach` launches the actual app bundle with a private test socket, disposable shell configuration and a Finder-style `PATH`. It checks that both `SIGKILL` and a normal AppKit quit preserve a live counter and shell. It also checks Neovim's state after a crash, nested tmux on another private socket, exact session recovery after host loss, direct shell fallback and app closure on shell exit while a separate session survives. [Crash test source](scripts/test-reattach)
 
