@@ -79,8 +79,25 @@ struct SettingsTests {
         }
     }
 
+    @Test func fontSizeCanBeAddedWhenOnlyTheColorsTableExists() throws {
+        let source = "[terminal.colors]\nbackground = '#101820' # custom background\n"
+        try withConfig(source) { config in
+            let store = SettingsStore(url: config)
+            let current = store.terminal
+            var next = current
+            next.fontSize = 18
+            try store.save(next, replacing: current)
+
+            let saved = try Data(contentsOf: config)
+            #expect(saved == Data((source + "\n[terminal]\nfont-size = 18.0\n").utf8))
+            #expect(store.terminal == next)
+            #expect(SettingsStore(url: config).terminal == next)
+        }
+    }
+
     @Test(arguments: [
         "terminal = { font-family = 'Menlo', font-size = 14 }",
+        "terminal = { colors = { background = '#101820' } }",
         "terminal.font-family = 'Menlo'",
         "[terminal]\nfont-family = \"\"\"Menlo\"\"\"\nfont-size = 14",
     ])

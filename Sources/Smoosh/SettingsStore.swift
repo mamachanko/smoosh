@@ -245,7 +245,6 @@ private struct SettingsSource {
             let separator = text[..<end].utf8.last == 10 ? "" : newline
             text.insert(contentsOf: separator + assignment + newline, at: end)
         } else {
-            guard section.table(in: root) == nil else { throw Self.unsupportedLayout }
             if !text.isEmpty {
                 if text.utf8.last != 10 { text += newline }
                 text += newline
