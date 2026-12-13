@@ -243,6 +243,7 @@ def main():
             test.terminate_gui()
             test.host("kill-server", check=False)
         check_fallback(app, Path(temp))
+        check_direct_launch(app, Path(temp))
 
 
 def check_fallback(app, scratch):
@@ -264,6 +265,33 @@ def check_fallback(app, scratch):
         _, diagnostics = gui.communicate(timeout=5)
     assert "terminal session directory must be private" in diagnostics
     print("The app opens a direct shell when its persistent host is unavailable")
+
+
+def check_direct_launch(app, scratch):
+    home = scratch / "direct-home"
+    home.mkdir(mode=0o700)
+    host_directory = scratch / "direct-host"
+    host_directory.mkdir(mode=0o700)
+    marker = home / "tty"
+    (home / ".zshrc").write_text(
+        f'[[ -t 0 ]] && print -r -- "$TTY $TERM" > {shlex.quote(str(marker))}\n'
+        # Give Ghostty a normal shell lifetime before the scripted exit.
+        '/bin/sleep 1\nexit\n'
+    )
+    environment = dict(os.environ, HOME=str(home), SHELL="/bin/zsh", ZDOTDIR=str(home),
+                       HISTFILE="/dev/null", SMOOSH_CONFIG_FILE=str(home / "config.toml"),
+                       SMOOSH_SESSION_DIRECTORY=str(host_directory))
+    gui = subprocess.Popen([app, "--direct"], env=environment)
+    try:
+        tty, term = wait_for(lambda: marker.read_text() if marker.exists() else None, "direct shell").split()
+        assert tty.startswith("/dev/ttys") and term == "xterm-ghostty"
+        assert gui.wait(timeout=5) == 0
+        assert not list(host_directory.iterdir())
+    finally:
+        if gui.poll() is None:
+            gui.terminate()
+            gui.wait(timeout=5)
+    print("Explicit direct mode opened and closed a standalone Ghostty PTY")
 
 
 if __name__ == "__main__":
