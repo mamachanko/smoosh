@@ -4,15 +4,21 @@ import SwiftUI
 import Testing
 @testable import Smoosh
 
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["SMOOSH_TEST_SCENARIO"] != "unicode"))
 @MainActor
 struct TerminalSmokeTests {
     // Keep retired AppKit views alive through SwiftPM's test reporting. The
     // pinned Ghostty can block when tearing down a command surface in-process.
     private static var retiredHostedWindows: [TerminalWindow] = []
 
+    static func retireHostedWindow(_ controller: TerminalWindow) {
+        controller.window?.close()
+        controller.window?.contentView = nil
+        retiredHostedWindows.append(controller)
+    }
+
     @Test(.enabled(if:
         ProcessInfo.processInfo.environment["SMOOSH_TEST_HOSTED"] != "1"
-            && ProcessInfo.processInfo.environment["SMOOSH_TEST_SCENARIO"] != "unicode"
     ))
     func interactiveShell() async throws {
         let local = FileManager.default
@@ -242,7 +248,6 @@ struct TerminalSmokeTests {
 
     @Test(.enabled(if:
         ProcessInfo.processInfo.environment["SMOOSH_TEST_HOSTED"] == "1"
-            && ProcessInfo.processInfo.environment["SMOOSH_TEST_SCENARIO"] != "unicode"
     ))
     func hostedEditorReattachesAndReceivesKeysAndResize() async throws {
         let local = FileManager.default
@@ -384,9 +389,7 @@ struct TerminalSmokeTests {
             detach.executableURL = URL(fileURLWithPath: tmux)
             detach.arguments = ["-S", socket, "detach-client"]
             if (try? detach.run()) != nil { detach.waitUntilExit() }
-            window.close()
-            window.contentView = nil
-            Self.retiredHostedWindows.append(controller)
+            Self.retireHostedWindow(controller)
         }
         controller.showWindow(nil)
         window.makeKeyAndOrderFront(nil)

@@ -64,6 +64,7 @@ final class SmooshApplication: NSObject, NSApplicationDelegate {
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "a")
+        TerminalPane.addEditMenuItems(to: edit)
         let editItem = NSMenuItem()
         editItem.submenu = edit
         menu.addItem(editItem)

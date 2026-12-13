@@ -54,6 +54,7 @@ struct TerminalPreferences: Equatable {
             configuration.withCustom("shell-integration", "none")
             configuration.withCustom("keybind", "super+q=unbind")
             configuration.withCustom("keybind", "super+,=unbind")
+            TerminalInteractionView.configure(&configuration)
             configuration.withWindowPaddingX(10)
             configuration.withWindowPaddingY(8)
             let handcrafted = [

@@ -142,8 +142,12 @@ struct TerminalSessionHost: Sendable {
     }
 
     fileprivate func surfaceOptions(for reference: TerminalSessionReference) -> TerminalSurfaceOptions {
-        let arguments = ["/usr/bin/env", "-u", "TMUX", "-u", "TMUX_PANE", executable,
-                         "-S", socket, "-f", "/dev/null", "-T", "RGB,extkeys", "attach-session", "-t", reference.target]
+        // Leave mouse gestures to Ghostty when the hosted program has not enabled mouse reporting.
+        let arguments = [
+            "/usr/bin/env", "-u", "TMUX", "-u", "TMUX_PANE", executable,
+            "-S", socket, "-f", "/dev/null", "-T", "RGB,extkeys,hyperlinks",
+            "attach-session", "-t", reference.target, ";", "set-option", "mouse", "off",
+        ]
         return TerminalSurfaceOptions(
             command: arguments.map(Self.shellQuoted).joined(separator: " "),
             waitAfterCommand: false

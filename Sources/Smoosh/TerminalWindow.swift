@@ -3,9 +3,11 @@ import GhosttyTerminal
 
 @MainActor
 final class TerminalWindow: NSWindowController, NSWindowDelegate, TerminalSurfaceCloseDelegate,
-    TerminalSurfaceClipboardConfirmationDelegate, TerminalSurfaceLifecycleDelegate {
-    let terminal: TerminalView
-    private(set) weak var terminalSurface: TerminalSurface?
+    TerminalSurfaceClipboardConfirmationDelegate {
+    let terminal: TerminalInteractionView
+    let pane: TerminalPane
+    var openWebLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    var terminalSurface: TerminalSurface? { terminal.attachedSurface }
     private var sessionWatch: Task<Void, Never>?
 
     convenience init(terminalController: TerminalController) {
@@ -42,7 +44,8 @@ final class TerminalWindow: NSWindowController, NSWindowDelegate, TerminalSurfac
             backing: .buffered,
             defer: false
         )
-        terminal = TerminalInputView(frame: .zero)
+        terminal = TerminalInteractionView(frame: .zero)
+        pane = TerminalPane(terminal: terminal)
         super.init(window: window)
 
         window.delegate = self
@@ -62,7 +65,7 @@ final class TerminalWindow: NSWindowController, NSWindowDelegate, TerminalSurfac
         terminal.controller = terminalController
         window.contentView = HandcraftedFrame(
             frame: NSRect(origin: .zero, size: window.frame.size),
-            terminal: terminal
+            terminal: pane
         )
         window.initialFirstResponder = terminal
         window.makeFirstResponder(terminal)
@@ -96,14 +99,6 @@ final class TerminalWindow: NSWindowController, NSWindowDelegate, TerminalSurfac
                 }
             }
         }
-    }
-
-    func terminalDidAttachSurface(_ surface: TerminalSurface) {
-        terminalSurface = surface
-    }
-
-    func terminalDidDetachSurface() {
-        terminalSurface = nil
     }
 
     func terminalDidClose(processAlive: Bool) {
